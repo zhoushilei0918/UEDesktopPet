@@ -120,7 +120,7 @@
 
 ### 分类索引
 
-- **DesktopPet / Capture**（9 项）：[Capture](#capture)、[VisibleActors](#visibleactors)、[VisibleComponents](#visiblecomponents)、[VisibleActorTag](#visibleactortag)、[bIncludeOwnComponents](#bincludeowncomponents)、[PetAddVisibleActor](#petaddvisibleactor)、[PetAddVisibleComponent](#petaddvisiblecomponent)、[PetRefreshVisibleActors](#petrefreshvisibleactors)、[PetRemoveVisibleActor](#petremovevisibleactor)。
+- **DesktopPet / Capture**（10 项）：[Capture](#capture)、[VisibleActors](#visibleactors)、[VisibleComponents](#visiblecomponents)、[VisibleActorTag](#visibleactortag)、[bIncludeOwnComponents](#bincludeowncomponents)、[PetAddVisibleActor](#petaddvisibleactor)、[PetAddVisibleComponent](#petaddvisiblecomponent)、[PetRemoveVisibleComponent](#petremovevisiblecomponent)、[PetRefreshVisibleActors](#petrefreshvisibleactors)、[PetRemoveVisibleActor](#petremovevisibleactor)。
 - **DesktopPet / Lifecycle**（5 项）：[bAutoStart](#bautostart)、[PetRequestClose](#petrequestclose)、[PetRestartDesktopWindow](#petrestartdesktopwindow)、[PetStartDesktopWindow](#petstartdesktopwindow)、[PetStopDesktopWindow](#petstopdesktopwindow)。
 - **DesktopPet / Configuration**（3 项）：[bOverrideDefaultConfig](#boverridedefaultconfig)、[InitialConfig](#initialconfig)、[PetApplyRuntimeConfig](#petapplyruntimeconfig)。
 - **DesktopPet / Persistence**（6 项）：[SavedConfigProfile](#savedconfigprofile)、[bAutoLoadSavedConfig](#bautoloadsavedconfig)、[PetDeleteSavedRuntimeConfig](#petdeletesavedruntimeconfig)、[PetHasSavedRuntimeConfig](#pethassavedruntimeconfig)、[PetLoadRuntimeConfig](#petloadruntimeconfig)、[PetSaveRuntimeConfig](#petsaveruntimeconfig)。
@@ -230,7 +230,7 @@ bool bIncludeOwnComponents = false;
 
 **执行函数** · `DesktopPet / Capture`
 
-添加一个运行时对象并立即刷新捕获白名单。
+增量添加 Actor 及其 ChildActor 的可渲染组件，不重建其他对象的捕获名单。
 
 ```cpp
 void PetAddVisibleActor(AActor* Actor);
@@ -238,7 +238,7 @@ void PetAddVisibleActor(AActor* Actor);
 
 **引脚 / 类型：** Target：DesktopPetActor 对象引用；输入 `Actor`：`AActor*`。
 
-**使用：** 连接项目生成或关卡已有的 Actor 引用，随后立即刷新。只改变捕获名单，不创建角色，不修改材质或灯光。
+**使用：** 连接项目生成或关卡已有的 Actor 引用，立即同步颜色和透明度捕获名单。重复 Add 不产生重复登记，并可收集该 Actor 新生成的组件；不创建角色，不修改材质或灯光。
 
 ### PetAddVisibleComponent
 
@@ -252,7 +252,21 @@ void PetAddVisibleComponent(UPrimitiveComponent* Component);
 
 **引脚 / 类型：** Target：DesktopPetActor 对象引用；输入 `Component`：`UPrimitiveComponent*`。
 
-**使用：** 传入有效 PrimitiveComponent，可用于一个 Actor 的局部网格或 NiagaraComponent。随后立即刷新名单。
+**使用：** 传入有效 PrimitiveComponent，可用于一个 Actor 的局部网格或 NiagaraComponent。只增量更新这个组件的颜色和透明度捕获名单，不重新收集其他运行中的特效。
+
+### PetRemoveVisibleComponent
+
+**执行函数** · `DesktopPet / Capture`
+
+增量移除显式组件登记，只更新目标组件的颜色和透明度捕获名单。
+
+```cpp
+void PetRemoveVisibleComponent(UPrimitiveComponent* Component);
+```
+
+**引脚 / 类型：** Target：DesktopPetActor 对象引用；输入 `Component`：`UPrimitiveComponent*`。
+
+**使用：** 保留原有的可见来源叠加规则：如果组件仍由 `VisibleActors`、Actor Tag、自身组件规则或 ChildActor 的父级规则包含，它仍会显示。此函数只管理捕获登记，不停止或销毁 Niagara；需要残留粒子自然消散时，在系统完成回调中移除登记。空指针不会触发全量刷新。
 
 ### PetRefreshVisibleActors
 
@@ -266,13 +280,13 @@ void PetRefreshVisibleActors();
 
 **引脚 / 类型：** Target：DesktopPetActor 对象引用。
 
-**使用：** 在直接编辑名单/标签，或运行时新增组件后调用。不必每 Tick 重复收集。
+**使用：** 在直接编辑名单/标签，或需要重新收集所有运行时组件时调用。Add / Remove 只更新目标对象，不代替本函数处理其他对象的直接修改。不必每 Tick 重复收集。
 
 ### PetRemoveVisibleActor
 
 **执行函数** · `DesktopPet / Capture`
 
-移除白名单中的 Actor 并刷新。
+增量移除 Actor 登记，只核对该 Actor 及其 ChildActor 的组件。
 
 ```cpp
 void PetRemoveVisibleActor(AActor* Actor);

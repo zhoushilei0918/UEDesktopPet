@@ -1,10 +1,47 @@
 #include "DesktopPetActor.h"
 #include "DesktopPetRuntime.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
+
+namespace
+{
+    /** 只核对目标组件的其他登记来源；ChildActor 的父级与全量收集规则保持一致。 */
+    bool IsPetComponentIncluded(const ADesktopPetActor& Pet, UPrimitiveComponent* Component)
+    {
+        if (!IsValid(Component)) return false;
+        if (Pet.VisibleComponents.Contains(Component)) return true;
+
+        for (AActor* Actor = Component->GetOwner(); IsValid(Actor); Actor = Actor->GetParentActor())
+        {
+            if ((Pet.bIncludeOwnComponents && Actor == &Pet) || Pet.VisibleActors.Contains(Actor) ||
+                (!Pet.VisibleActorTag.IsNone() && Actor->GetWorld() == Pet.GetWorld() &&
+                 Actor->ActorHasTag(Pet.VisibleActorTag)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void UpdatePetCaptureComponent(USceneCaptureComponent2D* Capture, UPrimitiveComponent* Component, bool bInclude)
+    {
+        if (!IsValid(Capture)) return;
+        Capture->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+        if (bInclude)
+        {
+            Capture->ShowOnlyComponent(Component);
+        }
+        else
+        {
+            Capture->RemoveShowOnlyComponent(Component);
+        }
+    }
+}
 
 /** 场景捕获的白名单对 StaticMesh、SkeletalMesh、Niagara 等 PrimitiveComponent 一视同仁。 */
 void ADesktopPetActor::PetRefreshVisibleActors()
 {
+    if (!IsValid(Capture)) return;
     Capture->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
     Capture->ShowOnlyActors.Reset();
     Capture->ShowOnlyComponents.Reset();
@@ -36,33 +73,57 @@ void ADesktopPetActor::PetRefreshVisibleActors()
             }
         }
     }
+    if (IsValid(OpacityCapture))
+    {
+        OpacityCapture->PrimitiveRenderMode = Capture->PrimitiveRenderMode;
+        OpacityCapture->ShowOnlyActors = Capture->ShowOnlyActors;
+        OpacityCapture->ShowOnlyComponents = Capture->ShowOnlyComponents;
+    }
 }
 
 /** 运行时生成的粒子 Actor 可直接登记，不需要改透明窗口核心。 */
 void ADesktopPetActor::PetAddVisibleActor(AActor* A)
 {
-    if (IsValid(A))
+    if (!IsValid(A)) return;
+    VisibleActors.AddUnique(A);
+    // 重复 Add 也收集该 Actor 新增的组件，但不刷新其他 Actor。
+    for (UPrimitiveComponent* Component : TInlineComponentArray<UPrimitiveComponent*>(A, true))
     {
-        VisibleActors.AddUnique(A);
+        if (!IsValid(Component)) continue;
+        UpdatePetCaptureComponent(Capture, Component, true);
+        UpdatePetCaptureComponent(OpacityCapture, Component, true);
     }
-    PetRefreshVisibleActors();
 }
 
 /** 组件级登记适用于一个 Actor 中只有部分组件应显示的情况。 */
 void ADesktopPetActor::PetAddVisibleComponent(UPrimitiveComponent* C)
 {
-    if (IsValid(C))
-    {
-        VisibleComponents.AddUnique(C);
-    }
-    PetRefreshVisibleActors();
+    if (!IsValid(C)) return;
+    VisibleComponents.AddUnique(C);
+    UpdatePetCaptureComponent(Capture, C, true);
+    UpdatePetCaptureComponent(OpacityCapture, C, true);
+}
+
+void ADesktopPetActor::PetRemoveVisibleComponent(UPrimitiveComponent* Component)
+{
+    VisibleComponents.Remove(Component);
+    if (!Component) return;
+    const bool bInclude = IsPetComponentIncluded(*this, Component);
+    UpdatePetCaptureComponent(Capture, Component, bInclude);
+    UpdatePetCaptureComponent(OpacityCapture, Component, bInclude);
 }
 
 /** 通过 Tag 仍被包含的对象，移除时还应由项目删除相应 Tag。 */
 void ADesktopPetActor::PetRemoveVisibleActor(AActor* A)
 {
     VisibleActors.Remove(A);
-    PetRefreshVisibleActors();
+    if (!IsValid(A)) return;
+    for (UPrimitiveComponent* Component : TInlineComponentArray<UPrimitiveComponent*>(A, true))
+    {
+        const bool bInclude = IsPetComponentIncluded(*this, Component);
+        UpdatePetCaptureComponent(Capture, Component, bInclude);
+        UpdatePetCaptureComponent(OpacityCapture, Component, bInclude);
+    }
 }
 
 /** 使用引擎实际的色调映射/调色链；不用 CPU 近似公式替代定制引擎的后处理。 */

@@ -248,7 +248,7 @@ AActor* ADesktopPetActor::PetGetHoveredActor() const
 AActor* ADesktopPetActor::TraceInteractionActor(FVector2D UV, bool bWindowControls) const
 {
     const TArray<AActor*> Actors = DesktopPetPicking::GetVisibleActors(Capture);
-    ECollisionChannel Channel;
+    ECollisionChannel Channel = ECollisionChannel::ECC_WorldStatic;
     const bool bQueryCollision = !bWindowControls && DesktopPetPicking::ResolveChannel(InteractionTraceChannel, Channel);
     if (Actors.IsEmpty() || !GetWorld())
     {

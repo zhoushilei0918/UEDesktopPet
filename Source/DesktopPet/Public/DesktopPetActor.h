@@ -161,19 +161,23 @@ public:
 
     /* 场景显示名单 */
 
-    /** 添加一个运行时对象并立即刷新捕获白名单。 */
+    /** 增量添加 Actor 及其 ChildActor 的组件；重复调用可收集该对象新生成的组件，不刷新其他对象。 */
     UFUNCTION(BlueprintCallable, Category = "DesktopPet|Capture")
     void PetAddVisibleActor(AActor* Actor);
 
-    /** 添加单个渲染组件，例如 NiagaraComponent。 */
+    /** 增量添加单个渲染组件，例如 NiagaraComponent；同步颜色和透明度捕获，不刷新其他对象。 */
     UFUNCTION(BlueprintCallable, Category = "DesktopPet|Capture")
     void PetAddVisibleComponent(UPrimitiveComponent* Component);
+
+    /** 增量移除组件登记；仍由 Actor、Tag 或自身组件规则包含的组件继续显示。 */
+    UFUNCTION(BlueprintCallable, Category = "DesktopPet|Capture")
+    void PetRemoveVisibleComponent(UPrimitiveComponent* Component);
 
     /** 重新收集 Actor/组件/标签白名单，支持运行时生成的 Niagara。 */
     UFUNCTION(BlueprintCallable, Category = "DesktopPet|Capture")
     void PetRefreshVisibleActors();
 
-    /** 移除白名单中的 Actor 并刷新。 */
+    /** 增量移除 Actor 登记；保留其组件的其他可见来源，不刷新其他对象。 */
     UFUNCTION(BlueprintCallable, Category = "DesktopPet|Capture")
     void PetRemoveVisibleActor(AActor* Actor);
 
