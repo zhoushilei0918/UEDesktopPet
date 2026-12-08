@@ -304,6 +304,8 @@ bool ADesktopPetActor::PetHideToTray()
     }
     if (Current->Shell.IsInTray())
     {
+        Current->RestoreWarming = Current->RestoreFrameReady = false;
+        FDesktopPetFramePacing::Update(this, Current->Config, true);
         return true;
     }
     if (!Current->Shell.HideToTray())
@@ -336,26 +338,19 @@ bool ADesktopPetActor::PetHideToTray()
     return Runtime == Current && Current->Shell.IsInTray();
 }
 
-/** 首次恢复立刻安排新捕获，上一张有效图像保留到新帧完成，不闪回 UE 游戏窗口。 */
+/** 先恢复节拍，在隐藏状态准备新帧；窗口显示后才发送恢复通知。 */
 bool ADesktopPetActor::PetRestoreFromTray()
 {
     const auto Current = Runtime;
-    if (!Current || bStopping)
-    {
-        return false;
-    }
-    if (!Current->Shell.RestoreFromTray(Current->Config.bTransparentWindowEnabled))
-    {
-        return false;
-    }
-    Current->NextCaptureTime = 0.;
-    FDesktopPetFramePacing::Update(this, Current->Config, false);
-    PetTrayStateChanged.Broadcast(false);
-    if (Runtime == Current && !Current->Shell.IsInTray())
-    {
-        PetEventTrayStateChanged(false);
-    }
-    return Runtime == Current && !Current->Shell.IsInTray();
+    if (!Current || bStopping || !Current->Shell.IsInTray()) return false;
+    if (Current->RestoreWarming) return true;
+    FDesktopPetFramePacing::Update(this, PetGetRuntimeConfig(), false);
+    Current->NextCaptureTime = Current->LastCapture = 0.;
+    Current->RestoreFirstSequence = Current->CaptureSequence + 1;
+    Current->RestoreStartFrame = GFrameCounter;
+    Current->RestoreFrameReady = false;
+    Current->RestoreWarming = true;
+    return true;
 }
 
 /** 所有快捷节点汇总到同一配置应用入口，便于蓝图做设置面板和 SaveGame。 */

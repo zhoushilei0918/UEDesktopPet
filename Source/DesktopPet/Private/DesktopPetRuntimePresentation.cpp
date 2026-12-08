@@ -174,7 +174,7 @@ void FDesktopPetRuntime::FinishZoom()
     }
     Zooming = false;
     ZoomTargetScale = PresentedScale;
-    Owner->DesiredConfig = Config;
+    Owner->DesiredConfig = Owner->PetGetRuntimeConfig();
     Owner->DesiredConfig.DisplayScale = PresentedScale;
     Owner->DesiredConfig.WindowPosition = Owner->PetGetWindowPosition();
     Owner->bHasConfig = true;

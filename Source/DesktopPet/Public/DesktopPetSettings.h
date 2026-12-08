@@ -15,7 +15,7 @@ public:
     {
         CategoryName = TEXT("Pet");
     }
-    /** 是否显示任务栏按钮；与屏幕捕获许可独立。进程始终在任务管理器中正常可见。 */
+    /** 兼容旧项目的任务栏请求值；实际入口由置顶/托盘状态自动决定，屏幕捕获许可独立。 */
     UPROPERTY(Config,
               EditAnywhere,
               Category = "窗口标记",
@@ -24,6 +24,9 @@ public:
     /** 正常进程始终在任务管理器可见。此项仅控制 Windows 对窗口的捕获许可；部分旧捕获路径可能不遵循排除设置。 */
     UPROPERTY(Config, EditAnywhere, Category = "窗口标记", meta = (DisplayName = "允许屏幕捕获"))
     bool bAllowScreenCapture = true;
+    /** Windows 托盘悬停提示，系统最多显示 127 个字符。 */
+    UPROPERTY(Config, EditAnywhere, Category = "托盘", meta = (DisplayName = "托盘提示文字"))
+    FString TrayTooltip = TEXT("The culling of time leaves only the best memories.  - by Genoura");
     /** 独立桌宠从两倍输出频率（至少 60 Hz）开始；输出不足时增加至最多四倍。PIE/普通游戏视口不受影响。 */
     UPROPERTY(Config, EditAnywhere, Category = "性能", meta = (DisplayName = "自动限制引擎帧率"))
     bool bLimitEngineFrameRate = true;
@@ -104,7 +107,7 @@ public:
               Category = "窗口尺寸与缩放限制",
               meta = (DisplayName = "最大窗体尺寸", ClampMin = "16", ClampMax = "2048"))
     FIntPoint MaxWindowSize = FIntPoint(1000, 1000);
-    /** 是否把桌宠原生窗口置顶；与任务栏显示和捕获许可独立。 */
+    /** 是否把桌宠原生窗口置顶；置顶时隐藏任务栏/Alt+Tab 入口，捕获许可独立设置。 */
     UPROPERTY(Config, EditAnywhere, Category = "窗口标记", meta = (DisplayName = "始终置顶", DisplayPriority = "1"))
     bool bAlwaysOnTop = true;
     /** 仅隐藏并禁用底层 UE 游戏窗口，不隐藏进程，也不影响独立桌宠或编辑器主窗口。 */

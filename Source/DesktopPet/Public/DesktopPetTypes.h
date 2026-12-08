@@ -4,7 +4,7 @@
 #include "DesktopPetTypes.generated.h"
 class AActor;
 
-/** 任务栏显示策略；保留旧枚举标识以兼容已经保存的蓝图和地图。 */
+/** 旧任务栏配置；保留枚举标识以兼容已保存蓝图和地图，实际入口由置顶/托盘状态自动决定。 */
 UENUM(BlueprintType)
 enum class EDesktopPetWindowMode : uint8
 {
@@ -12,7 +12,7 @@ enum class EDesktopPetWindowMode : uint8
     ProjectDefault UMETA(DisplayName = "使用项目设置"),
     /** 显示任务栏按钮；桌宠使用普通应用窗口身份。 */
     Application UMETA(DisplayName = "显示任务栏按钮"),
-    /** 不显示任务栏按钮；不再使用 WS_EX_TOOLWINDOW，仍可出现在常规窗口捕获列表。 */
+    /** 旧隐藏请求值；非置顶桌宠仍显示切换入口，避免无法从其他窗口后方找回。 */
     ToolWindow UMETA(DisplayName = "隐藏任务栏按钮")
 };
 
@@ -29,7 +29,7 @@ USTRUCT(BlueprintType)
 struct DESKTOPPET_API FDesktopPetConfig
 {
     GENERATED_BODY()
-    /** 控制桌宠的任务栏按钮；默认继承 Project Settings → Pet。枚举标识保留以兼容旧地图，窗口保持普通可捕获身份。 */
+    /** 兼容旧地图的任务栏请求值；实际普通模式显示任务栏/Alt+Tab 入口，置顶或托盘状态隐藏。 */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DesktopPet|Window", meta = (DisplayName = "任务栏显示"))
     EDesktopPetWindowMode WindowMode = EDesktopPetWindowMode::ProjectDefault;
     /** 正常进程始终在任务管理器可见。此项仅控制 Windows 对窗口的捕获许可；部分旧捕获路径可能不遵循排除设置。 */
@@ -136,7 +136,7 @@ struct DESKTOPPET_API FDesktopPetConfig
               Category = "DesktopPet|Window|Limits",
               meta = (DisplayName = "最大窗体尺寸", ClampMin = "16", ClampMax = "2048"))
     FIntPoint MaxWindowSize = FIntPoint(1000, 1000);
-    /** 是否把桌宠原生窗口置顶。 */
+    /** 是否把桌宠原生窗口置顶；置顶时隐藏任务栏/Alt+Tab 入口，取消置顶后恢复。 */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DesktopPet|Window")
     bool bAlwaysOnTop = true;
     /** 隐藏、禁用 UE 游戏窗口并从任务栏/Alt+Tab 中排除；不影响编辑器主窗口。 */

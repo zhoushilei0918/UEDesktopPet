@@ -59,9 +59,11 @@ void FDesktopPetRuntime::CaptureFrame(float Delta)
     }
     if (Latest)
     {
-        if (!Shell.IsInTray())
+        if (!Shell.IsInTray() || (RestoreWarming && Latest->Sequence >= RestoreFirstSequence))
         {
             Composite(*Latest);
+            // Two completed fresh captures allow temporal lighting and the GPU pipeline to warm up.
+            if (RestoreWarming && Latest->Sequence > RestoreFirstSequence) RestoreFrameReady = true;
         }
         AvailableReadbacks.Add(Latest);
     }
@@ -151,7 +153,8 @@ void FDesktopPetRuntime::CaptureFrame(float Delta)
         }
     }
     const double Now = FPlatformTime::Seconds();
-    if (Shell.IsInTray() || PendingReadbacks.Num() >= MaxReadbacks || Now < NextCaptureTime)
+    if ((Shell.IsInTray() && !RestoreWarming) || (RestoreWarming && GFrameCounter <= RestoreStartFrame) ||
+        PendingReadbacks.Num() >= MaxReadbacks || Now < NextCaptureTime)
     {
         return;
     }
@@ -201,6 +204,7 @@ void FDesktopPetRuntime::CaptureFrame(float Delta)
     Frame->Failed.Store(false);
     Frame->HasUI = HasUI;
     Frame->UseGPU = DesktopPetGPUCompositor::IsEnabled(Config);
+    Frame->Sequence = ++CaptureSequence;
     Frame->FrameConfig = Config;
     PendingReadbacks.Add(Frame);
     Frame->Width = Width;

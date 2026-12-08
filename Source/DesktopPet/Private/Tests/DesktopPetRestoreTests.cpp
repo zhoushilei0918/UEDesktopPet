@@ -1,0 +1,161 @@
+#if WITH_DEV_AUTOMATION_TESTS
+#include "DesktopPetRuntime.h"
+#include "Misc/AutomationTest.h"
+#include "DesktopPetWidgetGeometry.h"
+#include "Widgets/Input/SButton.h"
+
+class FPetRestoreCheck : public IAutomationLatentCommand
+{
+ FAutomationTestBase* Test;
+ UWorld* World = nullptr;
+ ADesktopPetActor* Pet = nullptr;
+ FDesktopPetRuntime* Runtime = nullptr;
+ double Started = FPlatformTime::Seconds();
+ bool Restoring = false;
+ bool UseTrayCallback = false;
+ int32 RestorePass = 0;
+public:
+ explicit FPetRestoreCheck(FAutomationTestBase* InTest,bool InUseTrayCallback=false):Test(InTest),UseTrayCallback(InUseTrayCallback){}
+ bool Update() override
+ {
+  if (!World)
+  {
+   const UWorld::InitializationValues Values=UWorld::InitializationValues().AllowAudioPlayback(false)
+    .CreatePhysicsScene(false).RequiresHitProxies(false).CreateNavigation(false).CreateAISystem(false).ShouldSimulatePhysics(false);
+   World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,GMaxRHIFeatureLevel,&Values);
+   GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+   Pet=World->SpawnActor<ADesktopPetActor>();Pet->bAutoStart=false;
+   auto Config=Pet->PetGetRuntimeConfig();Config.WindowSize=FIntPoint(64,64);Config.MinWindowSize=FIntPoint(16,16);
+   Config.MaxWindowSize=FIntPoint(128,128);Config.SupersampleScale=1;Config.bHideGameWindow=false;
+   Config.WindowPosition=FIntPoint(-10000,-10000);Config.bExitApplicationOnClose=false;
+   Config.bAlwaysOnTop=UseTrayCallback;
+   Config.WindowMode=EDesktopPetWindowMode::ToolWindow; // Old maps must not suppress normal Alt+Tab.
+   Pet->PetApplyRuntimeConfig(Config);
+   if (!Test->TestTrue(TEXT("Start native pet"),Pet->PetStartDesktopWindow())) { Cleanup();return true; }
+   Runtime=reinterpret_cast<FDesktopPetRuntime*>(GetWindowLongPtr(static_cast<HWND>(Pet->GetNativeWindowHandle()),GWLP_USERDATA));
+   CheckSwitching(!UseTrayCallback);
+   Pet->PetSetAlwaysOnTop(false);Pet->PetSetDraggable(false);Pet->Tick(1.f/60);
+   CheckSwitching(true);
+   Test->TestFalse(TEXT("Native topmost disabled"),(GetWindowLongPtr(Runtime->Window,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0);
+   Test->TestFalse(TEXT("Runtime dragging disabled"),Runtime->Draggable);
+   Pet->PetSetAlwaysOnTop(true);Pet->PetSetDraggable(true);Pet->Tick(1.f/60);
+   Test->TestTrue(TEXT("Native topmost enabled"),(GetWindowLongPtr(Runtime->Window,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0);
+   Test->TestTrue(TEXT("Runtime dragging enabled"),Runtime->Draggable);
+   CheckSwitching(false);
+   Pet->PetSetShowInTaskbar(true);Pet->Tick(1.f/60);
+   CheckSwitching(false); // An old taskbar request cannot add a topmost pet to Alt+Tab.
+   Pet->PetSetAlwaysOnTop(false);Pet->Tick(1.f/60);
+   CheckSwitching(true);
+  }
+  Pet->Tick(1.f/60);
+  if (!Restoring && !Runtime->CapturedPixels.IsEmpty())
+  {
+   // A captured button must cancel its click if the native surface is hidden before release.
+   int32 Clicks=0;
+   Runtime->VirtualWindow->SetContent(SNew(SButton).OnClicked_Lambda([&Clicks](){++Clicks;return FReply::Handled();}));
+   auto* TestTarget=NewObject<UTextureRenderTarget2D>();TestTarget->AddToRoot();
+   TestTarget->InitCustomFormat(64,64,PF_B8G8R8A8,true);TestTarget->UpdateResourceImmediate(true);
+   Runtime->UIOrigin=FVector2D(-10000.,-10000.);Runtime->UIHitSize=FIntPoint(64,64);
+   DesktopPetWidgetGeometry::DrawWindow(*Runtime->Renderer,TestTarget,Runtime->VirtualWindow.ToSharedRef(),
+       Runtime->UIOrigin,FVector2D(64,64),1.f,1.f/60);
+   FlushRenderingCommands();Runtime->Cursor=FVector2D(32,32);Runtime->PointerDown();
+   Test->TestTrue(TEXT("Slate button captured the press"),Runtime->UIPressed);
+   Test->TestTrue(TEXT("Hide native surface before mouse-up"),Runtime->Shell.HideToTray());
+   Runtime->PointerUp();
+   Test->TestEqual(TEXT("Hidden captured release cannot click"),Clicks,0);
+   Runtime->VirtualWindow->SetContent(SNullWidget::NullWidget);TestTarget->RemoveFromRoot();
+   Test->TestTrue(TEXT("Hide to real system tray"),Pet->PetHideToTray());
+   CheckSwitching(false);
+   Pet->PetSetAlwaysOnTop(RestorePass!=1);Pet->Tick(1.f/60);
+   CheckSwitching(false);
+   Test->TestFalse(TEXT("Changing topmost in tray cannot show old pixels"),IsWindowVisible(Runtime->Window)!=0);
+   if(UseTrayCallback)
+   {
+    // Version 4 encodes icon ID in HIWORD(lParam), event in LOWORD(lParam).
+    const UINT Events[]={WM_LBUTTONDBLCLK,NIN_SELECT,NIN_KEYSELECT};
+    const UINT Event=Events[RestorePass];
+    SendMessageW(Runtime->Window,WM_APP+0x470,MAKELPARAM(100,100),MAKELPARAM(Event,2));
+    Test->TestFalse(TEXT("Other tray icon cannot request restore"),Runtime->RestoreRequested);
+    SendMessageW(Runtime->Window,WM_APP+0x470,MAKELPARAM(100,100),MAKELPARAM(WM_MOUSEMOVE,1));
+    Test->TestFalse(TEXT("Tray hover cannot request restore"),Runtime->RestoreRequested);
+    SendMessageW(Runtime->Window,WM_APP+0x470,MAKELPARAM(100,100),MAKELPARAM(Event,1));
+    Test->TestTrue(FString::Printf(TEXT("First tray callback 0x%04x requests restore"),Event),Runtime->RestoreRequested);
+    if(!Runtime->RestoreRequested){Cleanup();return true;}
+    Pet->Tick(1.f/60);
+    Test->TestFalse(TEXT("First request consumed once"),Runtime->RestoreRequested);
+    Test->TestTrue(TEXT("First request starts frame warmup"),Runtime->RestoreWarming);
+    const uint64 FirstSequence=Runtime->RestoreFirstSequence;
+    // Real double clicks include an activation on release; it must not restart warmup.
+    SendMessageW(Runtime->Window,WM_APP+0x470,0,MAKELPARAM(NIN_SELECT,1));
+    Pet->Tick(1.f/60);
+    Test->TestEqual(TEXT("Duplicate callback preserves fresh-frame target"),Runtime->RestoreFirstSequence,FirstSequence);
+   }
+   else Test->TestTrue(TEXT("Accept restore request"),Pet->PetRestoreFromTray());
+   Test->TestTrue(TEXT("Duplicate restore request is idempotent"),Pet->PetRestoreFromTray());
+   Test->TestTrue(TEXT("Remain in tray while warming"),Pet->PetIsHiddenToTray());
+   Test->TestFalse(TEXT("Old frame never shown on restore request"),IsWindowVisible(Runtime->Window)!=0);
+   // A setting changed during GPU warmup must control the eventual visible window.
+   Pet->PetSetAlwaysOnTop(RestorePass==1);
+   Test->TestTrue(TEXT("Still warming after queuing topmost"),Pet->PetIsHiddenToTray());
+   CheckSwitching(false);
+   Restoring=true;
+  }
+  else if (Restoring && !Pet->PetIsHiddenToTray())
+  {
+   Test->TestTrue(TEXT("Visible after fresh GPU frames"),IsWindowVisible(Runtime->Window)!=0);
+   Test->TestTrue(TEXT("Fresh capture sequence advanced twice"),Runtime->CaptureSequence>Runtime->RestoreFirstSequence);
+   Test->TestFalse(TEXT("Warmup ended"),Runtime->RestoreWarming);
+   CheckSwitching(RestorePass!=1);
+   if(UseTrayCallback && ++RestorePass<3){Restoring=false;Started=FPlatformTime::Seconds();return false;}
+   Cleanup();return true;
+  }
+  if (FPlatformTime::Seconds()-Started>30.)
+  {
+   Test->AddError(TEXT("Timed out waiting for native restore / GPU frames"));Cleanup();return true;
+  }
+  return false;
+ }
+ void CheckSwitching(bool Expected)
+ {
+  const HWND Window=Runtime->Window;
+  const LONG_PTR Style=GetWindowLongPtr(Window,GWL_EXSTYLE);
+  Test->TestEqual(TEXT("Alt+Tab application identity"),(Style&WS_EX_APPWINDOW)!=0,Expected);
+  Test->TestEqual(TEXT("Tool window exclusion"),(Style&WS_EX_TOOLWINDOW)!=0,!Expected);
+  Test->TestFalse(TEXT("Pet remains activatable"),(Style&WS_EX_NOACTIVATE)!=0);
+  Test->TestTrue(TEXT("Layered pet rendering preserved"),(Style&WS_EX_LAYERED)!=0);
+  Test->TestTrue(TEXT("Original native handle preserved"),Window==Pet->GetNativeWindowHandle());
+  Test->TestTrue(TEXT("Pet is an unowned top-level window"),GetWindow(Window,GW_OWNER)==nullptr);
+  RECT Before{},After{};GetWindowRect(Window,&Before);
+  const bool WasVisible=IsWindowVisible(Window)!=0;
+  SendMessageW(Window,RegisterWindowMessageW(L"TaskbarButtonCreated"),0,0);
+  Runtime->ApplyWindowMode(); // Repeated policy application must be harmless.
+  GetWindowRect(Window,&After);
+  Test->TestTrue(TEXT("Shell refresh preserves bounds"),EqualRect(&Before,&After)!=0);
+  Test->TestEqual(TEXT("Shell refresh preserves visibility"),IsWindowVisible(Window)!=0,WasVisible);
+  Test->TestEqual(TEXT("Shell refresh preserves styles"),GetWindowLongPtr(Window,GWL_EXSTYLE),Style);
+  DWORD Affinity=0;
+  Test->TestTrue(TEXT("Capture policy remains readable"),GetWindowDisplayAffinity(Window,&Affinity)!=0);
+  Test->TestEqual(TEXT("Switching does not change capture permission"),Affinity,
+      static_cast<DWORD>(Runtime->Config.bAllowScreenCapture?WDA_NONE:WDA_EXCLUDEFROMCAPTURE));
+ }
+ void Cleanup()
+ {
+  if(Pet)Pet->PetStopDesktopWindow();
+  if(World){World->DestroyWorld(false);GEngine->DestroyWorldContext(World);World=nullptr;}
+ }
+};
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetRestoreTest,"DesktopPet.Window.RestoreFreshFrame",
+ EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FPetRestoreTest::RunTest(const FString&)
+{
+ ADD_LATENT_AUTOMATION_COMMAND(FPetRestoreCheck(this));
+ return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetTrayFirstRestoreTest,"DesktopPet.Window.FirstTrayActivation",
+ EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FPetTrayFirstRestoreTest::RunTest(const FString&)
+{
+ ADD_LATENT_AUTOMATION_COMMAND(FPetRestoreCheck(this,true));
+ return true;
+}
+#endif

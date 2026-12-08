@@ -1,4 +1,5 @@
 #include "DesktopPetRuntime.h"
+#include "DesktopPetWindowHit.h"
 
 /* 原生消息、人物拾取与指针事件；执行顺序保持在原有成员函数中。 */
 
@@ -83,6 +84,7 @@ LRESULT CALLBACK FDesktopPetRuntime::WindowProc(HWND InWindow, UINT InMessage, W
     }
     if (ShellAction == FDesktopPetShell::EAction::Close)
     {
+        Runtime->TrayExitRequested = true;
         Runtime->CloseRequested = true;
         return 0;
     }
@@ -90,6 +92,15 @@ LRESULT CALLBACK FDesktopPetRuntime::WindowProc(HWND InWindow, UINT InMessage, W
     if (Runtime->Shell.IsInTray() && InMessage >= WM_MOUSEFIRST && InMessage <= WM_MOUSELAST)
     {
         return 0;
+    }
+    // 按下/双击/滚轮必须位于未被遮挡的桌宠上；已有手势的抬起仍可清理捕获。
+    if (InMessage == WM_LBUTTONDOWN || InMessage == WM_LBUTTONDBLCLK ||
+        InMessage == WM_RBUTTONDOWN || InMessage == WM_MOUSEWHEEL ||
+        InMessage == WM_MBUTTONDOWN || InMessage == WM_XBUTTONDOWN)
+    {
+        FPetDpiScope DpiScope;
+        POINT Point{};
+        if (!GetCursorPos(&Point) || !DesktopPetWindowHit::CanReceivePointer(InWindow, Point)) return 0;
     }
     // 先更新查询快照，再执行现有交互；UI 右键、中键和侧键也能查询，但不增加捕获或事件路由。
     if (Runtime->Config.bTransparentWindowEnabled)
@@ -382,6 +393,7 @@ void FDesktopPetRuntime::PointerDown(FKey Key)
 
 void FDesktopPetRuntime::PointerUp()
 {
+    FPetDpiScope DpiScope;
     // 在回调前清理保持状态，避免项目在 Release/OnClicked 内停止窗口时递归发送抬起。
     const bool WasUIPressed = UIPressed;
     UIPressed = false;
@@ -394,7 +406,15 @@ void FDesktopPetRuntime::PointerUp()
     }
     if (WasUIPressed)
     {
+        // Captured mouse-up may arrive after another app covers the button.
+        // Release Slate capture outside its geometry so this cannot become OnClicked.
+        const FVector2D PhysicalCursor = Cursor;
+        POINT ScreenPoint{FMath::RoundToInt(Cursor.X), FMath::RoundToInt(Cursor.Y)};
+        ClientToScreen(Window, &ScreenPoint);
+        if (!DesktopPetWindowHit::CanReceivePointer(Window, ScreenPoint))
+            Cursor = FVector2D(-100000., -100000.);
         FSlateApplication::Get().RoutePointerUpEvent(UIPath(), Pointer(EKeys::LeftMouseButton));
+        Cursor = PhysicalCursor;
     }
     FinishDrag();
     if (NativePressed.IsEmpty() && GetCapture() == Window)
@@ -468,24 +488,38 @@ void FDesktopPetRuntime::PollInput(float Delta)
     ScreenToClient(Window, &P);
     LastCursor = Cursor;
     Cursor = FVector2D(P.x, P.y);
-    MoveOrbit(Cursor - LastCursor);
+    POINT ScreenPoint = P;
+    ClientToScreen(Window, &ScreenPoint);
+    const bool PointerVisible = DesktopPetWindowHit::CanReceivePointer(Window, ScreenPoint);
     const bool Inside = Cursor.X >= 0 && Cursor.Y >= 0 && Cursor.X < DisplaySize.X && Cursor.Y < DisplaySize.Y;
     if (Owner->bConfigWidgetOpen && !Inside)
     {
         Owner->PetCloseConfigWidget();
+        if (!IsActive()) return;
     }
+    if (!PointerVisible && !Dragging && !OrbitDragging)
+    {
+        // Send one leave transition and clear Slate hover/capture, then suppress covered moves.
+        const FVector2D PhysicalCursor = Cursor;
+        Cursor = FVector2D(-100000., -100000.);
+        if (!NativePressed.IsEmpty() || UIPressed) ReleaseHeldInput();
+        Cursor = PhysicalCursor;
+        if (!IsActive()) return;
+        NativeCursor.Release();
+    }
+    MoveOrbit(Cursor - LastCursor);
     if (!IsActive())
     {
         return;
     }
-    FWidgetPath Path = UIPath();
-    Owner->UpdateHoveredActor(PickActor(Cursor));
+    FWidgetPath Path = PointerVisible ? UIPath() : FWidgetPath();
+    Owner->UpdateHoveredActor(PointerVisible ? PickActor(Cursor) : nullptr);
     if (!IsActive())
     {
         return;
     }
     const bool OnUI = HitsUI(Path), OnScene = Owner->PetGetHoveredActor() != nullptr;
-    const bool OnWindowScene = PickWindowActor(Cursor) != nullptr;
+    const bool OnWindowScene = PointerVisible && PickWindowActor(Cursor) != nullptr;
     if (OnScene && !Owner->bConfigWidgetOpen)
     {
         AActor* HoverActor = Owner->PetGetHoveredActor();
@@ -510,7 +544,7 @@ void FDesktopPetRuntime::PollInput(float Delta)
         return;
     }
     // 即使指针静止，动画/粒子也可能改变其下方的有效 Alpha，需要刷新 Actor 命中状态。
-    EmitPointer(EDesktopPetPointerEvent::Move);
+    if (PointerVisible) EmitPointer(EDesktopPetPointerEvent::Move);
     if (!IsActive())
     {
         return;

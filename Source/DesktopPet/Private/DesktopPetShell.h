@@ -16,8 +16,8 @@ public:
     };
     /** 初始化 COM 与窗口身份。所有调用都在创建 HWND 的游戏线程执行。 */
     void Attach(HWND InWindow);
-    /** 任务栏按钮与捕获许可独立；不设置 ToolWindow、不隐藏或伪装系统进程。 */
-    void ApplyFlags(bool bShowInTaskbar, bool bAllowCapture);
+    /** 普通桌宠加入任务栏/Alt+Tab；置顶或托盘状态排除。捕获许可单独设置。 */
+    void ApplyFlags(bool bAllowWindowSwitching, bool bAllowCapture);
     /** 先成功创建托盘入口再隐藏窗口，失败时保留可见窗口，防止失去恢复入口。 */
     bool HideToTray();
     /** 恢复原 HWND 并移除托盘图标；保持其原有大小、位置与像素。 */
@@ -41,12 +41,14 @@ private:
     HICON Icon = nullptr;
     ITaskbarList* Taskbar = nullptr;
     bool bOwnIcon = false, bUninitializeCOM = false, bInTray = false, bIconAdded = false;
-    bool bShowTaskbar = true, bAllowCapture = true, bCapturePolicyApplied = false, bTaskbarPolicyApplied = false;
+    bool bAllowWindowSwitching = true, bAllowCapture = true, bCapturePolicyApplied = false, bTaskbarPolicyApplied = false;
+    bool bApplyingTaskbar = false;
     UINT TaskbarCreated = 0, TaskbarButtonCreated = 0;
     static constexpr UINT CallbackMessage = WM_APP + 0x470;
     /** 每个窗口固定 ID，不同实例由 HWND 区分。 */
     NOTIFYICONDATAW MakeIconData() const;
     bool AddTrayIcon();
     void DeleteTrayIcon();
+    void ApplyWindowStyle();
     void ApplyTaskbar();
 };

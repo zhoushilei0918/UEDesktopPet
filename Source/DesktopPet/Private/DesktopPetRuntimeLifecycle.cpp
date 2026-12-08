@@ -23,7 +23,7 @@ bool FDesktopPetRuntime::Create(const FDesktopPetConfig& InConfig)
     WC.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassExW(&WC);
     const FString Title = DesktopPetApplicationName::Get();
-    Window = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW | (Topmost ? WS_EX_TOPMOST : 0),
+    Window = CreateWindowExW(WS_EX_LAYERED | (Topmost ? WS_EX_TOOLWINDOW | WS_EX_TOPMOST : WS_EX_APPWINDOW),
                              WC.lpszClassName,
                              *Title,
                              WS_POPUP,
@@ -153,7 +153,8 @@ void FDesktopPetRuntime::ReadConfig()
 
 void FDesktopPetRuntime::ApplyWindowMode()
 {
-    Shell.ApplyFlags(Config.WindowMode != EDesktopPetWindowMode::ToolWindow, Config.bAllowScreenCapture);
+    // 自动策略优先于旧地图的任务栏配置，确保非置顶桌宠始终能通过 Alt+Tab 找回。
+    Shell.ApplyFlags(!Topmost, Config.bAllowScreenCapture);
 }
 
 void FDesktopPetRuntime::ApplyConfig(const FDesktopPetConfig& NewConfig)
@@ -165,7 +166,8 @@ void FDesktopPetRuntime::ApplyConfig(const FDesktopPetConfig& NewConfig)
     GetWindowRect(Window, &ActualRect);
     const bool Move = NewConfig.WindowPosition != FIntPoint(ActualRect.left, ActualRect.top);
     const bool WindowModeChanged =
-        NewConfig.WindowMode != Config.WindowMode || NewConfig.bAllowScreenCapture != Config.bAllowScreenCapture;
+        NewConfig.bAlwaysOnTop != Config.bAlwaysOnTop || NewConfig.WindowMode != Config.WindowMode ||
+        NewConfig.bAllowScreenCapture != Config.bAllowScreenCapture;
     const bool ModeChanged = NewConfig.bTransparentWindowEnabled != Config.bTransparentWindowEnabled;
     const bool PreserveGesture = Zooming && ZoomCommitPending;
     if (!ZoomCommitPending)

@@ -1,4 +1,6 @@
 #include "DesktopPetShell.h"
+#include "DesktopPetSettings.h"
+#include "Misc/Paths.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogDesktopPetShell, Log, All);
 
@@ -23,25 +25,59 @@ void FDesktopPetShell::Attach(HWND InWindow)
     // 继承打包 EXE 的应用图标；项目更换应用图标后无需在插件中绑定角色资产。
     wchar_t Executable[32768]{};
     GetModuleFileNameW(nullptr, Executable, UE_ARRAY_COUNT(Executable));
-    bOwnIcon = ExtractIconExW(Executable, 0, nullptr, &Icon, 1) > 0 && Icon;
+    // 编辑器独立运行的 EXE 属于引擎；先使用项目在 Windows 设置中选择的原始 ICO。
+    const FString ProjectIcon = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Build/Windows/Application.ico"));
+    Icon = static_cast<HICON>(LoadImageW(nullptr, *ProjectIcon, IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE));
+    // 打包后使用游戏 EXE 的专用资源 ID，不能取索引 0（可能是 UE 默认图标）。
+    if (!Icon && !GIsEditor)
+        Icon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(123), IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
+    if (!Icon) ExtractIconExW(Executable, 0, nullptr, &Icon, 1);
+    bOwnIcon = Icon != nullptr;
     if (!Icon)
     {
         Icon = LoadIconW(nullptr, IDI_APPLICATION);
     }
     SendMessageW(Window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(Icon));
 }
+void FDesktopPetShell::ApplyWindowStyle()
+{
+    if (!Window) return;
+    const LONG_PTR OldStyle = GetWindowLongPtr(Window, GWL_EXSTYLE);
+    const LONG_PTR NewStyle = (OldStyle & ~(WS_EX_APPWINDOW | WS_EX_TOOLWINDOW)) |
+        (bAllowWindowSwitching && !bInTray ? WS_EX_APPWINDOW : WS_EX_TOOLWINDOW);
+    if (OldStyle == NewStyle) return;
+
+    // Shell 缓存可见窗口的身份；先隐藏再修改，避免遗留或缺失的切换入口。
+    // 保留同一 HWND、分层位图、位置和置顶位；托盘/预热中的窗口绝不能被提前显示。
+    const bool bWasVisible = IsWindowVisible(Window) != 0;
+    const bool bWasForeground = GetForegroundWindow() == Window;
+    if (bWasVisible) ShowWindow(Window, SW_HIDE);
+    SetWindowLongPtr(Window, GWL_EXSTYLE, NewStyle);
+    SetWindowPos(Window, nullptr, 0, 0, 0, 0,
+        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (bWasVisible)
+    {
+        ShowWindow(Window, SW_SHOWNOACTIVATE);
+        if (bWasForeground) SetForegroundWindow(Window);
+    }
+}
 void FDesktopPetShell::ApplyTaskbar()
 {
-    // 保持普通可捕获窗口身份，通过 Shell 的正式接口单独删除/恢复任务栏按钮。
-    // TaskbarButtonCreated 会再次校准，避免 Shell 异步创建按钮后覆盖这里的设置。
-    bTaskbarPolicyApplied =
-        Taskbar && SUCCEEDED(bShowTaskbar && !bInTray && IsWindowVisible(Window) ? Taskbar->AddTab(Window) :
-                                                                                   Taskbar->DeleteTab(Window));
+    // COM 调用可能泵送 TaskbarButtonCreated；不能在回调里再次递归 AddTab。
+    if (!Window || bApplyingTaskbar) return;
+    TGuardValue<bool> Applying(bApplyingTaskbar, true);
+    // TaskbarButtonCreated 会再次校准，避免 Explorer 异步创建按钮后覆盖策略。
+    bTaskbarPolicyApplied = Taskbar && SUCCEEDED(
+        bAllowWindowSwitching && !bInTray && IsWindowVisible(Window)
+            ? Taskbar->AddTab(Window) : Taskbar->DeleteTab(Window));
 }
-void FDesktopPetShell::ApplyFlags(bool bShowInTaskbar, bool bAllowCaptureIn)
+void FDesktopPetShell::ApplyFlags(bool bAllowWindowSwitchingIn, bool bAllowCaptureIn)
 {
-    bShowTaskbar = bShowInTaskbar;
+    bAllowWindowSwitching = bAllowWindowSwitchingIn;
     bAllowCapture = bAllowCaptureIn;
+    ApplyWindowStyle();
     ApplyTaskbar();
     // 这是 Windows 捕获排除提示，不是进程隐藏，也不承诺阻止所有第三方捕获路径。
     bCapturePolicyApplied = SetWindowDisplayAffinity(Window, bAllowCapture ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE) != 0;
@@ -59,10 +95,7 @@ NOTIFYICONDATAW FDesktopPetShell::MakeIconData() const
     Data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     Data.uCallbackMessage = CallbackMessage;
     Data.hIcon = Icon;
-    // 托盘提示沿用窗口名称，不额外引入第二个名称设置。
-    TCHAR Title[129]{};
-    GetWindowTextW(Window, Title, UE_ARRAY_COUNT(Title));
-    const FString Tip = FString(Title) + TEXT(" — 双击恢复桌宠");
+    const FString Tip = GetDefault<UDesktopPetSettings>()->TrayTooltip;
     FCString::Strncpy(Data.szTip, *Tip, UE_ARRAY_COUNT(Data.szTip));
     return Data;
 }
@@ -105,6 +138,7 @@ bool FDesktopPetShell::HideToTray()
     }
     bInTray = true;
     ShowWindow(Window, SW_HIDE);
+    ApplyWindowStyle();
     ApplyTaskbar();
     return true;
 }
@@ -115,6 +149,8 @@ bool FDesktopPetShell::RestoreFromTray(bool bShowWindow)
         return false;
     }
     bInTray = false;
+    // 在显示新画面前恢复最新置顶策略，避免短暂出现在错误的切换列表中。
+    ApplyWindowStyle();
     if (bShowWindow)
     {
         ShowWindow(Window, SW_SHOWNOACTIVATE);
@@ -144,7 +180,10 @@ FDesktopPetShell::EAction FDesktopPetShell::HandleMessage(UINT Message, WPARAM W
         return EAction::None;
     }
     const UINT Event = LOWORD(LParam);
-    if (Event == WM_LBUTTONDBLCLK || Event == NIN_KEYSELECT)
+    UE_LOG(LogDesktopPetShell, Verbose, TEXT("Tray callback: event=0x%04x icon=%u"), Event, HIWORD(LParam));
+    // Version 4 also reports mouse activation as NIN_SELECT. Treat all activation
+    // notifications as the same idempotent restore request; do not wait for another click.
+    if (Event == NIN_SELECT || Event == WM_LBUTTONDBLCLK || Event == NIN_KEYSELECT)
     {
         return EAction::Restore;
     }
@@ -156,8 +195,8 @@ FDesktopPetShell::EAction FDesktopPetShell::HandleMessage(UINT Message, WPARAM W
         {
             return EAction::None;
         }
-        AppendMenuW(Menu, MF_STRING, 1, L"显示桌宠");
-        AppendMenuW(Menu, MF_STRING, 2, L"关闭桌宠");
+        AppendMenuW(Menu, MF_STRING, 1, L"显示小克");
+        AppendMenuW(Menu, MF_STRING, 2, L"关闭");
         POINT Point{};
         GetCursorPos(&Point);
         SetForegroundWindow(Window);
@@ -182,6 +221,7 @@ void FDesktopPetShell::Detach()
     bInTray = false;
     if (Taskbar)
     {
+        if (Window) Taskbar->DeleteTab(Window);
         Taskbar->Release();
         Taskbar = nullptr;
     }

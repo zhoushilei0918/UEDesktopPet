@@ -73,7 +73,7 @@ bool ADesktopPetActor::PetStartDesktopWindow()
     }
     FDesktopPetMemory::Update(this, DesiredConfig);
     FDesktopPetAudio::Update(this, DesiredConfig);
-    FDesktopPetFramePacing::Update(this, DesiredConfig, Runtime->Shell.IsInTray());
+    FDesktopPetFramePacing::Update(this, DesiredConfig, Runtime->Shell.IsInTray() && !Runtime->RestoreWarming);
     SceneTarget = NewObject<UTextureRenderTarget2D>(this);
     SceneTarget->ClearColor = FLinearColor(0, 0, 0, 1);
     SceneTarget->InitCustomFormat(
@@ -185,7 +185,7 @@ void ADesktopPetActor::Tick(float Delta)
     const TSharedPtr<FDesktopPetRuntime> FrameRuntime = Runtime;
     if (Runtime->CloseRequested)
     {
-        const bool Exit = Runtime->ExitOnClose && !GIsEditor;
+        const bool Exit = (Runtime->TrayExitRequested || Runtime->ExitOnClose) && !GIsEditor;
         if (Exit)
         {
             FPlatformMisc::RequestExit(false);
@@ -207,7 +207,7 @@ void ADesktopPetActor::Tick(float Delta)
         bConfigPending = false;
         FDesktopPetMemory::Update(this, DesiredConfig);
         FDesktopPetAudio::Update(this, DesiredConfig);
-        FDesktopPetFramePacing::Update(this, DesiredConfig, Runtime->Shell.IsInTray());
+        FDesktopPetFramePacing::Update(this, DesiredConfig, Runtime->Shell.IsInTray() && !Runtime->RestoreWarming);
         Runtime->ApplyConfig(DesiredConfig);
         PetRuntimeConfigApplied.Broadcast(DesiredConfig);
     }
@@ -232,6 +232,22 @@ void ADesktopPetActor::Tick(float Delta)
         return;
     }
     FrameRuntime->CaptureFrame(Delta);
+    if (FrameRuntime->RestoreWarming &&
+        (!FrameRuntime->Config.bTransparentWindowEnabled || FrameRuntime->RestoreFrameReady))
+    {
+        RECT Rect{};
+        GetWindowRect(FrameRuntime->Window, &Rect);
+        if (!FrameRuntime->Config.bTransparentWindowEnabled ||
+            FrameRuntime->Present(FrameRuntime->DisplaySize, FIntPoint(Rect.left, Rect.top)))
+        {
+            FrameRuntime->RestoreWarming = FrameRuntime->RestoreFrameReady = false;
+            FrameRuntime->Shell.RestoreFromTray(FrameRuntime->Config.bTransparentWindowEnabled);
+            PetTrayStateChanged.Broadcast(false);
+            if (Runtime != FrameRuntime) return;
+            if (!FrameRuntime->Shell.IsInTray()) PetEventTrayStateChanged(false);
+            if (Runtime != FrameRuntime) return;
+        }
+    }
     if (!FrameRuntime->Shell.IsInTray())
     {
         // 先收取新图再推进显示动画，两者最终只进行一次窗口位图提交。

@@ -468,11 +468,11 @@ public:
         return C.MinWindowSize;
     }
 
-    /** 独立控制任务栏按钮；不更改录屏许可，也不隐藏进程。 */
+    /** 保留旧蓝图的任务栏请求值；实际入口由置顶/托盘状态自动决定，不更改录屏许可。 */
     UFUNCTION(BlueprintCallable, Category = "DesktopPet|Window")
     void PetSetShowInTaskbar(bool bShow);
 
-    /** 查询任务栏按钮的配置请求值；收进托盘时按钮始终隐藏。 */
+    /** 查询旧任务栏配置请求值；实际普通模式显示入口，置顶/托盘状态隐藏入口。 */
     UFUNCTION(BlueprintPure, Category = "DesktopPet Utility|Window")
     bool PetGetShowInTaskbar() const
     {
@@ -490,7 +490,7 @@ public:
         return PetGetRuntimeConfig().bTransparentWindowEnabled;
     }
 
-    /** 兼容旧蓝图的任务栏策略接口；新蓝图推荐 PetSetShowInTaskbar，窗口始终保持可发现身份。 */
+    /** 兼容旧蓝图的任务栏配置接口；实际任务栏/Alt+Tab 入口由置顶和托盘状态自动决定。 */
     UFUNCTION(BlueprintCallable, Category = "DesktopPet|Window")
     void PetSetWindowMode(EDesktopPetWindowMode Mode);
 
@@ -762,7 +762,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "DesktopPet|Tray")
     bool PetHideToTray();
 
-    /** 显示原桌宠窗口并移除托盘图标；也由托盘双击自动调用。 */
+    /** 请求恢复；true 表示已接受。先恢复帧率并准备新帧，显示完成后发送 PetTrayStateChanged(false)。 */
     UFUNCTION(BlueprintCallable, Category = "DesktopPet|Tray")
     bool PetRestoreFromTray();
 

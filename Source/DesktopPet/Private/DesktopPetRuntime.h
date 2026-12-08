@@ -67,6 +67,7 @@ struct FPetReadback
     TArray<FColor> OutputPixels;
     TArray<uint8> OutputAlpha;
     FDesktopPetConfig FrameConfig;
+    uint64 Sequence = 0;
     bool UseGPU = false;
     FRHIGPUTextureReadback UI{TEXT("DesktopPetUI")};
     /** 与覆盖率同一帧的引擎最终颜色，单独读回而不牺牲 Alpha。 */
@@ -121,6 +122,9 @@ inline void ApplyPetGameViewportPolicy(bool Hidden)
 /** 一个显示实例的运行时资源；只关联通用宿主，不依赖任何项目角色、菜单或特效类。 */
 struct FDesktopPetRuntime
 {
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FPetRestoreCheck;
+#endif
 public:
     /* 窗口创建、配置应用与资源释放 */
     /** 回调可能关闭窗口，后续工作必须确认该运行时仍属于宿主。 */
@@ -218,7 +222,9 @@ private:
     uint64 CursorRevision = 0;
     double LastCursorPresentation = 0.;
     FDelegateHandle PetCursorPostTickHandle;
-    bool RestoreRequested = false;
+    bool RestoreRequested = false, RestoreWarming = false, RestoreFrameReady = false;
+    bool TrayExitRequested = false;
+    uint64 CaptureSequence = 0, RestoreFirstSequence = 0, RestoreStartFrame = 0;
     FDesktopPetConfig Config;
     HDC MemoryDC = nullptr;
     HBITMAP Bitmap = nullptr;
