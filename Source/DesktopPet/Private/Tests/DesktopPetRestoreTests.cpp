@@ -3,6 +3,8 @@
 #include "Misc/AutomationTest.h"
 #include "DesktopPetWidgetGeometry.h"
 #include "Widgets/Input/SButton.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMeshActor.h"
 
 class FPetRestoreCheck : public IAutomationLatentCommand
 {
@@ -13,9 +15,11 @@ class FPetRestoreCheck : public IAutomationLatentCommand
  double Started = FPlatformTime::Seconds();
  bool Restoring = false;
  bool UseTrayCallback = false;
+ bool CheckOrbit = false;
  int32 RestorePass = 0;
 public:
- explicit FPetRestoreCheck(FAutomationTestBase* InTest,bool InUseTrayCallback=false):Test(InTest),UseTrayCallback(InUseTrayCallback){}
+ explicit FPetRestoreCheck(FAutomationTestBase* InTest,bool InUseTrayCallback=false,bool InCheckOrbit=false)
+  :Test(InTest),UseTrayCallback(InUseTrayCallback),CheckOrbit(InCheckOrbit){}
  bool Update() override
  {
   if (!World)
@@ -31,8 +35,14 @@ public:
    Config.bAlwaysOnTop=UseTrayCallback;
    Config.WindowMode=EDesktopPetWindowMode::ToolWindow; // Old maps must not suppress normal Alt+Tab.
    Pet->PetApplyRuntimeConfig(Config);
+   if(CheckOrbit)
+   {
+    Test->TestTrue(TEXT("Legacy actors allow orbit by default"),Pet->PetGetOrbitEnabled());
+    Pet->PetSetOrbitEnabled(false); // Also works before creating a native window.
+   }
    if (!Test->TestTrue(TEXT("Start native pet"),Pet->PetStartDesktopWindow())) { Cleanup();return true; }
    Runtime=reinterpret_cast<FDesktopPetRuntime*>(GetWindowLongPtr(static_cast<HWND>(Pet->GetNativeWindowHandle()),GWLP_USERDATA));
+   if(CheckOrbit){CheckOrbitControl();Cleanup();return true;}
    CheckSwitching(!UseTrayCallback);
    Pet->PetSetAlwaysOnTop(false);Pet->PetSetDraggable(false);Pet->Tick(1.f/60);
    CheckSwitching(true);
@@ -115,6 +125,83 @@ public:
   }
   return false;
  }
+ void CheckOrbitControl()
+ {
+  Test->TestFalse(TEXT("Pre-start disabled orbit survives window creation"),Pet->PetGetOrbitEnabled());
+  AStaticMeshActor* Focus=World->SpawnActor<AStaticMeshActor>();
+  Focus->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+  Pet->VisibleActorTag=NAME_None;
+  Pet->PetSetInteractionTraceChannel(NAME_None);
+  Pet->PetAddVisibleActor(Focus);
+  Pet->PetSetOrbitSettings(FVector::ZeroVector,250.f,0.2f);
+  Pet->PetSetOrbitFocusActor(Focus,false);
+  Pet->PetSetOrbitRotation(FRotator::ZeroRotator);
+  Runtime->VirtualWindow->SetContent(SNullWidget::NullWidget);
+  Runtime->SceneAlpha.Init(255,Runtime->DisplaySize.X*Runtime->DisplaySize.Y);
+  Runtime->Cursor=FVector2D(32,32);
+  if(!Test->TestTrue(TEXT("Scene picking reaches the focus actor"),Runtime->PickWindowActor(Runtime->Cursor)==Focus)) return;
+  const bool WasDraggable=Pet->PetGetDraggable(),WasZoomEnabled=Pet->PetGetWheelZoomEnabled();
+  auto RightUp=[this](){SendMessageW(Runtime->Window,WM_RBUTTONUP,0,MAKELPARAM(32,32));};
+
+  Runtime->PointerDown(EKeys::RightMouseButton);
+  Test->TestFalse(TEXT("Disabled orbit blocks a fresh right-button gesture"),Runtime->OrbitDragging);
+  Test->TestTrue(TEXT("Disabling orbit keeps right-click input available"),Runtime->NativePressed.Contains(EKeys::RightMouseButton));
+  RightUp();
+  Pet->PetSetOrbitEnabled(true);
+  Runtime->PointerDown(EKeys::RightMouseButton);
+  Test->TestTrue(TEXT("Enabled orbit starts on right-button press"),Runtime->OrbitDragging);
+  Runtime->MoveOrbit(FVector2D(12,6));
+  Test->TestFalse(TEXT("Enabled mouse movement rotates camera"),Pet->OrbitRotation.Equals(FRotator::ZeroRotator));
+  const FRotator HeldRotation=Pet->OrbitRotation;
+  const FTransform HeldCamera=Pet->Capture->GetComponentTransform();
+  const float HeldDistance=Pet->OrbitDistance;
+  const FVector HeldOffset=Pet->OrbitCenterOffset;
+  Pet->PetSetOrbitEnabled(false);
+  Pet->PetSetOrbitEnabled(false);
+  Test->TestFalse(TEXT("Disable immediately ends an active orbit"),Runtime->OrbitDragging);
+  Test->TestTrue(TEXT("Disable preserves focus"),Pet->PetGetOrbitFocusActor()==Focus);
+  Test->TestTrue(TEXT("Disable preserves camera transform"),Pet->Capture->GetComponentTransform().Equals(HeldCamera));
+  Test->TestEqual(TEXT("Disable preserves distance"),Pet->OrbitDistance,HeldDistance);
+  Test->TestTrue(TEXT("Disable preserves center offset"),Pet->OrbitCenterOffset.Equals(HeldOffset));
+  Test->TestTrue(TEXT("Held right button retains its release pairing"),Runtime->NativePressed.Contains(EKeys::RightMouseButton));
+  Test->TestTrue(TEXT("Held input retains capture until release"),GetCapture()==Runtime->Window);
+  Runtime->MoveOrbit(FVector2D(30,20));
+  Test->TestTrue(TEXT("Disabled mouse movement cannot rotate"),Pet->OrbitRotation.Equals(HeldRotation));
+  Pet->PetSetOrbitEnabled(true);
+  Runtime->MoveOrbit(FVector2D(30,20));
+  Test->TestFalse(TEXT("Re-enable does not resume a cancelled held gesture"),Runtime->OrbitDragging);
+  Test->TestTrue(TEXT("Re-enable does not jump the view"),Pet->OrbitRotation.Equals(HeldRotation));
+  RightUp();
+  Test->TestFalse(TEXT("Normal release clears the right-button state"),Runtime->NativePressed.Contains(EKeys::RightMouseButton));
+  Test->TestTrue(TEXT("Normal release clears mouse capture"),GetCapture()!=Runtime->Window);
+  Runtime->PointerDown(EKeys::RightMouseButton);
+  Runtime->MoveOrbit(FVector2D(10,0));
+  Test->TestFalse(TEXT("Fresh gesture rotates after re-enable"),Pet->OrbitRotation.Equals(HeldRotation));
+  RightUp();
+
+  Pet->PetSetOrbitEnabled(false);
+  const FRotator ScriptRotation(10,20,0);
+  Pet->PetSetOrbitRotation(ScriptRotation);
+  Test->TestTrue(TEXT("Explicit camera API remains usable while mouse orbit is disabled"),Pet->OrbitRotation.Equals(ScriptRotation));
+  const FVector BeforeFollow=Pet->Capture->GetComponentLocation();
+  const FVector Translation(30,40,50);
+  Focus->SetActorLocation(Focus->GetActorLocation()+Translation);
+  Pet->Tick(1.f/60);
+  Test->TestTrue(TEXT("Disabled mouse orbit still follows the focus actor"),
+      Pet->Capture->GetComponentLocation().Equals(BeforeFollow+Translation,0.01));
+  Test->TestFalse(TEXT("Other runtime config application preserves disabled orbit"),Pet->PetGetOrbitEnabled());
+  Test->TestEqual(TEXT("Orbit toggle leaves dragging permission alone"),Pet->PetGetDraggable(),WasDraggable);
+  Test->TestEqual(TEXT("Orbit toggle leaves wheel zoom permission alone"),Pet->PetGetWheelZoomEnabled(),WasZoomEnabled);
+  Test->TestTrue(TEXT("Window drag remains usable while orbit is disabled"),Runtime->BeginDrag());
+  Runtime->FinishDrag();
+  Pet->PetResetView();
+  Test->TestTrue(TEXT("Reset view retains its original behavior"),Pet->OrbitRotation.Equals(FRotator(0,-90,0)));
+  Test->TestFalse(TEXT("Reset view does not re-enable mouse orbit"),Pet->PetGetOrbitEnabled());
+  Pet->PetStopDesktopWindow();
+  Test->TestFalse(TEXT("Stopping window preserves orbit permission"),Pet->PetGetOrbitEnabled());
+  if(Test->TestTrue(TEXT("Restart native window with orbit disabled"),Pet->PetStartDesktopWindow()))
+   Test->TestFalse(TEXT("Restart keeps disabled orbit"),Pet->PetGetOrbitEnabled());
+ }
  void CheckSwitching(bool Expected)
  {
   const HWND Window=Runtime->Window;
@@ -156,6 +243,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetTrayFirstRestoreTest,"DesktopPet.Window.Fir
 bool FPetTrayFirstRestoreTest::RunTest(const FString&)
 {
  ADD_LATENT_AUTOMATION_COMMAND(FPetRestoreCheck(this,true));
+ return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetOrbitEnabledTest,"DesktopPet.Window.OrbitEnabled",
+ EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FPetOrbitEnabledTest::RunTest(const FString&)
+{
+ ADD_LATENT_AUTOMATION_COMMAND(FPetRestoreCheck(this,false,true));
  return true;
 }
 #endif

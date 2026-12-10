@@ -383,7 +383,7 @@ void FDesktopPetRuntime::PointerDown(FKey Key)
                 Owner->PetEventActorRightClicked(Actor);
             }
             if (IsActive() && IsValid(WindowActor) && !Shell.IsInTray() && !Owner->bConfigWidgetOpen &&
-                !Dragging && IsValid(Owner->OrbitFocusActor) && PickWindowActor(Cursor))
+                !Dragging && Owner->PetGetOrbitEnabled() && IsValid(Owner->OrbitFocusActor) && PickWindowActor(Cursor))
             {
                 OrbitDragging = true;
             }
@@ -446,7 +446,7 @@ void FDesktopPetRuntime::ReleaseHeldInput()
 
 void FDesktopPetRuntime::MoveOrbit(FVector2D Delta)
 {
-    if (!OrbitDragging || Owner->bConfigWidgetOpen || !IsValid(Owner->OrbitFocusActor))
+    if (!OrbitDragging || !Owner->PetGetOrbitEnabled() || Owner->bConfigWidgetOpen || !IsValid(Owner->OrbitFocusActor))
     {
         return;
     }

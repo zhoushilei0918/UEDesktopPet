@@ -238,6 +238,16 @@ void ADesktopPetActor::PetSetHideGameWindow(bool Value)
     PetApplyRuntimeConfig(C);
 }
 
+void ADesktopPetActor::PetSetOrbitEnabled(bool Enabled)
+{
+    bOrbitEnabled = Enabled;
+    if (!Enabled && Runtime)
+    {
+        // 仅取消环绕，不清空聚焦对象；保留实际按键与捕获，等正常抬起完成输入链路。
+        Runtime->OrbitDragging = false;
+    }
+}
+
 /** 运行时更新 bDraggable；保留其他实例参数。 */
 void ADesktopPetActor::PetSetDraggable(bool Value)
 {

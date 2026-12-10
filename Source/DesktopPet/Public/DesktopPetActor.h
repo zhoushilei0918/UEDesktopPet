@@ -118,7 +118,11 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DesktopPet|UI")
     TSubclassOf<UUserWidget> ConfigWidgetClass;
 
-    /** 有效聚焦对象启用右键环绕；不设置时保持当前固定视角。 */
+    /** 是否允许鼠标右键环绕；默认开启以兼容旧蓝图。运行时通过 PetSetOrbitEnabled 修改。 */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "DesktopPet|Orbit")
+    bool bOrbitEnabled = true;
+
+    /** 有效聚焦对象且允许环绕时启用右键旋转；不设置对象时保持当前固定视角。 */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DesktopPet|Orbit")
     TObjectPtr<AActor> OrbitFocusActor;
     /** 相对聚焦 Actor 原点的世界轴偏移，单位厘米，可用于对准胸口。 */
@@ -713,6 +717,15 @@ public:
     }
 
     /* 相机环绕与构图 */
+
+    /** 立即启停鼠标右键环绕；关闭时结束当前环绕手势，保留聚焦对象、视角和相机跟随。
+     * 不限制 PetSetOrbitRotation / PetResetView 等主动视角接口，不改变拖拽和滚轮缩放许可。 */
+    UFUNCTION(BlueprintCallable, Category = "DesktopPet|Orbit", meta = (Keywords = "Rotate Rotation Enable Disable 旋转 禁用"))
+    void PetSetOrbitEnabled(bool Enabled);
+
+    /** 获取本实例的右键环绕许可；默认 true，停止/重启桌宠窗口时保留。 */
+    UFUNCTION(BlueprintPure, Category = "DesktopPet Utility|Orbit")
+    bool PetGetOrbitEnabled() const { return bOrbitEnabled; }
 
     /** 根据可见组件包围盒自动对准一个 Actor 并让它填充镜头。 */
     UFUNCTION(BlueprintCallable, Category = "DesktopPet|Orbit")
