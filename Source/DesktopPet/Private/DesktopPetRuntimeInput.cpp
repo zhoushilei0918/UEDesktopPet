@@ -3,9 +3,57 @@
 
 /* 原生消息、人物拾取与指针事件；执行顺序保持在原有成员函数中。 */
 
+bool FDesktopPetRuntime::IsInputEnabled() const
+{
+    return Owner && Owner->PetGetInputEnabled() && !CancellingInput;
+}
+
+void FDesktopPetRuntime::CancelUserInput()
+{
+    if (CancellingInput) return;
+    TGuardValue<bool> Cancelling(CancellingInput, true);
+    InputState.Reset();
+    NativePressed.Empty();
+    Pressed.Empty();
+    UIPressed = false;
+    OrbitDragging = false;
+    const bool WasDragging = Dragging;
+    Dragging = false;
+    Hovered = false;
+    FinishZoom();
+    ZoomAnchorValid = false;
+    NativeCursor.Release();
+    if (GetCapture() == Window) ReleaseCapture();
+    // OnMouseCaptureLost releases a pressed button without invoking OnClicked.
+    // Never synthesize a mouse-up here: MouseUp-only buttons can click even without a prior press.
+    if (VirtualUser.IsValid() && FSlateApplication::IsInitialized())
+    {
+        auto& Slate = FSlateApplication::Get();
+        Slate.ReleaseAllPointerCapture(VirtualUser->GetUserIndex());
+        Slate.ClearUserFocus(VirtualUser->GetUserIndex());
+        if (IsActive())
+        {
+            const FVector2D PhysicalCursor = Cursor;
+            Cursor = FVector2D(-100000., -100000.);
+            Slate.RoutePointerMoveEvent(FWidgetPath(), Pointer(), false);
+            Cursor = LastCursor = PhysicalCursor;
+        }
+    }
+    Owner->UpdateHoveredActor(nullptr);
+    // End-state notification lets existing drag listeners clear their own state once.
+    if (WasDragging) Owner->PetDragStateChanged.Broadcast(false);
+}
+
+void FDesktopPetRuntime::UpdateInteractionProgress(float Delta)
+{
+    MenuOpen = Owner->bConfigWidgetOpen;
+    OpenAmount = FMath::FInterpConstantTo(OpenAmount, MenuOpen ? 1.f : 0.f, Delta, 1.f / AnimationSeconds);
+    Owner->PetInteractionProgress.Broadcast(FMath::SmoothStep(0.f, 1.f, OpenAmount), FVector2D(Config.WindowSize));
+}
+
 void FDesktopPetRuntime::EmitPointer(EDesktopPetPointerEvent Type, FKey Key, float Wheel)
 {
-    if (!Owner->PetPointerInput.IsBound())
+    if (!IsInputEnabled() || !Owner->PetPointerInput.IsBound())
     {
         return;
     }
@@ -25,7 +73,7 @@ void FDesktopPetRuntime::EmitPointer(EDesktopPetPointerEvent Type, FKey Key, flo
 
 bool FDesktopPetRuntime::BeginDrag()
 {
-    if (Shell.IsInTray() || Owner->bConfigWidgetOpen || !Config.bTransparentWindowEnabled)
+    if (!IsInputEnabled() || Shell.IsInTray() || Owner->bConfigWidgetOpen || !Config.bTransparentWindowEnabled)
     {
         return false;
     }
@@ -41,7 +89,7 @@ bool FDesktopPetRuntime::BeginDrag()
         SetCapture(Window);
     }
     Owner->PetDragStateChanged.Broadcast(true);
-    return true;
+    return IsActive() && IsInputEnabled() && Dragging;
 }
 
 void FDesktopPetRuntime::FinishDrag()
@@ -76,7 +124,7 @@ LRESULT CALLBACK FDesktopPetRuntime::WindowProc(HWND InWindow, UINT InMessage, W
     {
         return DefWindowProc(InWindow, InMessage, InWParam, InLParam);
     }
-    const auto ShellAction = Runtime->Shell.HandleMessage(InMessage, InWParam, InLParam);
+    const auto ShellAction = Runtime->Shell.HandleMessage(InMessage, InWParam, InLParam, Runtime->IsInputEnabled());
     if (ShellAction == FDesktopPetShell::EAction::Restore)
     {
         Runtime->RestoreRequested = true;
@@ -87,6 +135,19 @@ LRESULT CALLBACK FDesktopPetRuntime::WindowProc(HWND InWindow, UINT InMessage, W
         Runtime->TrayExitRequested = true;
         Runtime->CloseRequested = true;
         return 0;
+    }
+    // 禁用只拦截本窗口的用户输入；绘制、系统消息和主动 PetRequestClose 仍照常工作。
+    if (!Runtime->IsInputEnabled())
+    {
+        if (InMessage == WM_MOUSEACTIVATE) return MA_NOACTIVATEANDEAT;
+        if ((InMessage >= WM_MOUSEFIRST && InMessage <= WM_MOUSELAST) ||
+            (InMessage >= WM_NCMOUSEMOVE && InMessage <= WM_NCXBUTTONDBLCLK) ||
+            (InMessage >= WM_KEYFIRST && InMessage <= WM_KEYLAST) ||
+            InMessage == WM_CONTEXTMENU || InMessage == WM_APPCOMMAND ||
+            InMessage == WM_CLOSE || InMessage == WM_SYSCOMMAND)
+        {
+            return 0;
+        }
     }
     // 收起期间只保留系统/托盘消息，既不拾取人物也不响应残留鼠标按键。
     if (Runtime->Shell.IsInTray() && InMessage >= WM_MOUSEFIRST && InMessage <= WM_MOUSELAST)
@@ -134,7 +195,7 @@ LRESULT CALLBACK FDesktopPetRuntime::WindowProc(HWND InWindow, UINT InMessage, W
         }
         case WM_SETCURSOR:
         {
-            if (LOWORD(InLParam) == HTCLIENT && Runtime->NativeCursor.Apply(InWindow))
+            if (Runtime->IsInputEnabled() && LOWORD(InLParam) == HTCLIENT && Runtime->NativeCursor.Apply(InWindow))
             {
                 return 1;
             }
@@ -204,7 +265,7 @@ LRESULT CALLBACK FDesktopPetRuntime::WindowProc(HWND InWindow, UINT InMessage, W
                                           FVector2D(GET_X_LPARAM(InLParam), GET_Y_LPARAM(InLParam)));
             Runtime->EmitPointer(
                 EDesktopPetPointerEvent::Wheel, FKey(), GET_WHEEL_DELTA_WPARAM(InWParam) / float(WHEEL_DELTA));
-            if (Runtime->VirtualUser.IsValid())
+            if (Runtime->IsActive() && Runtime->IsInputEnabled() && Runtime->VirtualUser.IsValid())
             {
                 FPointerEvent Event(Runtime->VirtualUser->GetUserIndex(),
                                     0,
@@ -240,7 +301,7 @@ FVector2D FDesktopPetRuntime::ToUI(FVector2D P) const
 
 FWidgetPath FDesktopPetRuntime::UIPathAt(FVector2D Position) const
 {
-    if (!VirtualWindow.IsValid())
+    if (!IsInputEnabled() || !VirtualWindow.IsValid())
     {
         return FWidgetPath();
     }
@@ -280,7 +341,7 @@ bool FDesktopPetRuntime::HitsScene() const
 
 bool FDesktopPetRuntime::CanPickScenePixel(FVector2D Position) const
 {
-    if (Shell.IsInTray() || Owner->bConfigWidgetOpen || !Config.bTransparentWindowEnabled)
+    if (!IsInputEnabled() || Shell.IsInTray() || Owner->bConfigWidgetOpen || !Config.bTransparentWindowEnabled)
     {
         return false;
     }
@@ -317,17 +378,17 @@ AActor* FDesktopPetRuntime::PickWindowActor(FVector2D Position) const
 
 void FDesktopPetRuntime::PointerDown(FKey Key)
 {
-    if (!Owner || !VirtualUser.IsValid() || Shell.IsInTray())
+    if (!IsInputEnabled() || !VirtualUser.IsValid() || Shell.IsInTray())
     {
         return;
     }
     Owner->UpdateHoveredActor(PickActor(Cursor));
-    if (!IsActive())
+    if (!IsActive() || !IsInputEnabled())
     {
         return;
     }
     EmitPointer(EDesktopPetPointerEvent::Press, Key);
-    if (!IsActive())
+    if (!IsActive() || !IsInputEnabled())
     {
         return;
     }
@@ -342,7 +403,10 @@ void FDesktopPetRuntime::PointerDown(FKey Key)
         UIPressed = true;
         Pressed.Add(Key);
         FSlateApplication::Get().RoutePointerDownEvent(Path, Pointer(Key));
-        if (!IsActive())
+        // OnPressed can disable input before Slate applies the reply's capture request.
+        // Cancel once more after routing so that late capture cannot survive the switch.
+        if (!IsInputEnabled()) CancelUserInput();
+        if (!IsActive() || !IsInputEnabled())
         {
             return;
         }
@@ -364,12 +428,13 @@ void FDesktopPetRuntime::PointerDown(FKey Key)
             if (Actor)
             {
                 Owner->PetActorLeftClicked.Broadcast(Actor);
+                if (!IsActive() || !IsInputEnabled()) return;
                 Owner->PetEventActorLeftClicked(Actor);
-                if (!IsActive()) return;
+                if (!IsActive() || !IsInputEnabled()) return;
                 if (IsValid(Actor) && Owner->PetGetInteractionActors().Contains(Actor))
                     Owner->PetClicked.Broadcast();
             }
-            if (IsActive() && IsValid(WindowActor) && Draggable && !Owner->bConfigWidgetOpen &&
+            if (IsActive() && IsInputEnabled() && IsValid(WindowActor) && Draggable && !Owner->bConfigWidgetOpen &&
                 PickWindowActor(Cursor))
             {
                 BeginDrag();
@@ -380,9 +445,10 @@ void FDesktopPetRuntime::PointerDown(FKey Key)
             if (Actor)
             {
                 Owner->PetActorRightClicked.Broadcast(Actor);
+                if (!IsActive() || !IsInputEnabled()) return;
                 Owner->PetEventActorRightClicked(Actor);
             }
-            if (IsActive() && IsValid(WindowActor) && !Shell.IsInTray() && !Owner->bConfigWidgetOpen &&
+            if (IsActive() && IsInputEnabled() && IsValid(WindowActor) && !Shell.IsInTray() && !Owner->bConfigWidgetOpen &&
                 !Dragging && Owner->PetGetOrbitEnabled() && IsValid(Owner->OrbitFocusActor) && PickWindowActor(Cursor))
             {
                 OrbitDragging = true;
@@ -393,6 +459,11 @@ void FDesktopPetRuntime::PointerDown(FKey Key)
 
 void FDesktopPetRuntime::PointerUp()
 {
+    if (!IsInputEnabled())
+    {
+        CancelUserInput();
+        return;
+    }
     FPetDpiScope DpiScope;
     // 在回调前清理保持状态，避免项目在 Release/OnClicked 内停止窗口时递归发送抬起。
     const bool WasUIPressed = UIPressed;
@@ -404,7 +475,7 @@ void FDesktopPetRuntime::PointerUp()
     {
         return;
     }
-    if (WasUIPressed)
+    if (WasUIPressed && IsInputEnabled())
     {
         // Captured mouse-up may arrive after another app covers the button.
         // Release Slate capture outside its geometry so this cannot become OnClicked.
@@ -425,6 +496,11 @@ void FDesktopPetRuntime::PointerUp()
 
 void FDesktopPetRuntime::ReleaseHeldInput()
 {
+    if (!IsInputEnabled())
+    {
+        CancelUserInput();
+        return;
+    }
     InputState.Reset();
     const bool Left = NativePressed.Contains(EKeys::LeftMouseButton) || UIPressed || Dragging;
     const bool Right = NativePressed.Contains(EKeys::RightMouseButton);
@@ -446,7 +522,7 @@ void FDesktopPetRuntime::ReleaseHeldInput()
 
 void FDesktopPetRuntime::MoveOrbit(FVector2D Delta)
 {
-    if (!OrbitDragging || !Owner->PetGetOrbitEnabled() || Owner->bConfigWidgetOpen || !IsValid(Owner->OrbitFocusActor))
+    if (!IsInputEnabled() || !OrbitDragging || !Owner->PetGetOrbitEnabled() || Owner->bConfigWidgetOpen || !IsValid(Owner->OrbitFocusActor))
     {
         return;
     }
@@ -465,6 +541,12 @@ bool FDesktopPetRuntime::PassThroughBasePixel(FIntPoint Point) const
 void FDesktopPetRuntime::PollInput(float Delta)
 {
     FPetDpiScope DpiScope;
+    if (!IsInputEnabled())
+    {
+        // CaptureFrame / UMG animation clocks continue; menu animation progress also stays live.
+        UpdateInteractionProgress(Delta);
+        return;
+    }
     InputState.Refresh();
     if (!Config.bTransparentWindowEnabled)
     {
@@ -495,7 +577,7 @@ void FDesktopPetRuntime::PollInput(float Delta)
     if (Owner->bConfigWidgetOpen && !Inside)
     {
         Owner->PetCloseConfigWidget();
-        if (!IsActive()) return;
+        if (!IsActive() || !IsInputEnabled()) return;
     }
     if (!PointerVisible && !Dragging && !OrbitDragging)
     {
@@ -504,17 +586,17 @@ void FDesktopPetRuntime::PollInput(float Delta)
         Cursor = FVector2D(-100000., -100000.);
         if (!NativePressed.IsEmpty() || UIPressed) ReleaseHeldInput();
         Cursor = PhysicalCursor;
-        if (!IsActive()) return;
+        if (!IsActive() || !IsInputEnabled()) return;
         NativeCursor.Release();
     }
     MoveOrbit(Cursor - LastCursor);
-    if (!IsActive())
+    if (!IsActive() || !IsInputEnabled())
     {
         return;
     }
     FWidgetPath Path = PointerVisible ? UIPath() : FWidgetPath();
     Owner->UpdateHoveredActor(PointerVisible ? PickActor(Cursor) : nullptr);
-    if (!IsActive())
+    if (!IsActive() || !IsInputEnabled())
     {
         return;
     }
@@ -524,9 +606,10 @@ void FDesktopPetRuntime::PollInput(float Delta)
     {
         AActor* HoverActor = Owner->PetGetHoveredActor();
         Owner->PetActorMouseHover.Broadcast(HoverActor);
+        if (!IsActive() || !IsInputEnabled()) return;
         Owner->PetEventActorMouseHover(HoverActor);
     }
-    if (!IsActive())
+    if (!IsActive() || !IsInputEnabled())
     {
         return;
     }
@@ -536,20 +619,19 @@ void FDesktopPetRuntime::PollInput(float Delta)
         LastHover = Now;
     }
     Hovered = OnWindowScene;
-    MenuOpen = Owner->bConfigWidgetOpen;
-    OpenAmount = FMath::FInterpConstantTo(OpenAmount, MenuOpen ? 1.f : 0.f, Delta, 1.f / AnimationSeconds);
-    Owner->PetInteractionProgress.Broadcast(FMath::SmoothStep(0.f, 1.f, OpenAmount), FVector2D(Config.WindowSize));
-    if (!IsActive())
+    UpdateInteractionProgress(Delta);
+    if (!IsActive() || !IsInputEnabled())
     {
         return;
     }
     // 即使指针静止，动画/粒子也可能改变其下方的有效 Alpha，需要刷新 Actor 命中状态。
     if (PointerVisible) EmitPointer(EDesktopPetPointerEvent::Move);
-    if (!IsActive())
+    if (!IsActive() || !IsInputEnabled())
     {
         return;
     }
     FSlateApplication::Get().RoutePointerMoveEvent(Path, Pointer(), false);
+    if (!IsActive() || !IsInputEnabled()) return;
     const bool Transparent = PassThroughBasePixel(FIntPoint(P.x, P.y)) ||
                              (ClickThrough && !Owner->bConfigWidgetOpen && !OnUI && !OnWindowScene && !Dragging &&
                               !OrbitDragging && !UIPressed && NativePressed.IsEmpty());

@@ -16,10 +16,11 @@ class FPetRestoreCheck : public IAutomationLatentCommand
  bool Restoring = false;
  bool UseTrayCallback = false;
  bool CheckOrbit = false;
+ bool CheckInput = false;
  int32 RestorePass = 0;
 public:
- explicit FPetRestoreCheck(FAutomationTestBase* InTest,bool InUseTrayCallback=false,bool InCheckOrbit=false)
-  :Test(InTest),UseTrayCallback(InUseTrayCallback),CheckOrbit(InCheckOrbit){}
+ explicit FPetRestoreCheck(FAutomationTestBase* InTest,bool InUseTrayCallback=false,bool InCheckOrbit=false,bool InCheckInput=false)
+  :Test(InTest),UseTrayCallback(InUseTrayCallback),CheckOrbit(InCheckOrbit),CheckInput(InCheckInput){}
  bool Update() override
  {
   if (!World)
@@ -40,9 +41,20 @@ public:
     Test->TestTrue(TEXT("Legacy actors allow orbit by default"),Pet->PetGetOrbitEnabled());
     Pet->PetSetOrbitEnabled(false); // Also works before creating a native window.
    }
+   if(CheckInput)
+   {
+    Test->TestTrue(TEXT("Input enabled by default"),Pet->PetGetInputEnabled());
+    Pet->PetSetInputEnabled(false);
+   }
    if (!Test->TestTrue(TEXT("Start native pet"),Pet->PetStartDesktopWindow())) { Cleanup();return true; }
    Runtime=reinterpret_cast<FDesktopPetRuntime*>(GetWindowLongPtr(static_cast<HWND>(Pet->GetNativeWindowHandle()),GWLP_USERDATA));
    if(CheckOrbit){CheckOrbitControl();Cleanup();return true;}
+   if(CheckInput)
+   {
+    CheckInputControl();
+    if(!Pet->PetIsDesktopWindowRunning()){Cleanup();return true;}
+    return false;
+   }
    CheckSwitching(!UseTrayCallback);
    Pet->PetSetAlwaysOnTop(false);Pet->PetSetDraggable(false);Pet->Tick(1.f/60);
    CheckSwitching(true);
@@ -58,6 +70,20 @@ public:
    CheckSwitching(true);
   }
   Pet->Tick(1.f/60);
+  if(CheckInput)
+  {
+   if(!Runtime->CapturedPixels.IsEmpty())
+   {
+    Test->TestFalse(TEXT("GPU frames complete while input stays disabled"),Pet->PetGetInputEnabled());
+    Test->TestTrue(TEXT("Capture continues while input is disabled"),Runtime->CaptureSequence>0);
+    Pet->PetRequestClose();Pet->Tick(1.f/60);
+    Test->TestFalse(TEXT("Explicit close API still works"),Pet->PetIsDesktopWindowRunning());
+    Cleanup();return true;
+   }
+   if(FPlatformTime::Seconds()-Started>30.)
+   {Test->AddError(TEXT("Disabled input stopped frame capture"));Cleanup();return true;}
+   return false;
+  }
   if (!Restoring && !Runtime->CapturedPixels.IsEmpty())
   {
    // A captured button must cancel its click if the native surface is hidden before release.
@@ -202,6 +228,148 @@ public:
   if(Test->TestTrue(TEXT("Restart native window with orbit disabled"),Pet->PetStartDesktopWindow()))
    Test->TestFalse(TEXT("Restart keeps disabled orbit"),Pet->PetGetOrbitEnabled());
  }
+ void CheckInputControl()
+ {
+  Test->TestFalse(TEXT("Pre-start input setting survives creation"),Pet->PetGetInputEnabled());
+  Test->TestFalse(TEXT("Disabled input rejects explicit focus"),Pet->PetRequestFocus());
+  Test->TestFalse(TEXT("Disabled input rejects manual drag"),Pet->PetBeginWindowDrag());
+  AStaticMeshActor* Focus=World->SpawnActor<AStaticMeshActor>();
+  Focus->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+  Pet->VisibleActorTag=NAME_None;
+  Pet->PetSetInteractionTraceChannel(NAME_None);
+  Pet->PetAddVisibleActor(Focus);
+  Pet->PetSetOrbitFocusActor(Focus,false);
+  Pet->PetSetOrbitRotation(FRotator::ZeroRotator);
+  Runtime->VirtualWindow->SetContent(SNullWidget::NullWidget);
+  Runtime->SceneAlpha.Init(255,Runtime->DisplaySize.X*Runtime->DisplaySize.Y);
+  Runtime->Cursor=FVector2D(32,32);
+  Test->TestTrue(TEXT("Disabled input excludes scene picking"),Runtime->PickActor(Runtime->Cursor)==nullptr);
+  Runtime->PointerDown();Runtime->PointerDown(EKeys::RightMouseButton);
+  Test->TestTrue(TEXT("Disabled presses retain no held buttons"),Runtime->NativePressed.IsEmpty());
+  Pet->PetSetInputEnabled(true);
+  Test->TestTrue(TEXT("Re-enable restores scene picking"),Runtime->PickActor(Runtime->Cursor)==Focus);
+  Runtime->PointerDown();
+  Test->TestTrue(TEXT("Enabled scene press begins dragging"),Pet->PetIsWindowDragging());
+  Test->TestTrue(TEXT("Enabled scene press records hover"),Pet->PetGetHoveredActor()==Focus);
+  Runtime->InputState.HandleMessage(WM_LBUTTONDOWN,0);
+  Pet->PetSetInputEnabled(false);
+  Test->TestFalse(TEXT("Disable cancels active drag immediately"),Pet->PetIsWindowDragging());
+  Test->TestTrue(TEXT("Disable releases native capture"),GetCapture()!=Runtime->Window);
+  Test->TestTrue(TEXT("Disable clears hover"),Pet->PetGetHoveredActor()==nullptr);
+  Test->TestFalse(TEXT("Disable clears queried mouse snapshot"),Runtime->InputState.IsKeyDown(VK_LBUTTON,false,true));
+  Test->TestFalse(TEXT("Disabled keyboard query is false"),Pet->PetIsInputKeyDown(EKeys::A));
+  const UINT MouseMessages[]={WM_LBUTTONDOWN,WM_LBUTTONDBLCLK,WM_RBUTTONDOWN,WM_MBUTTONDOWN,WM_XBUTTONDOWN};
+  for(UINT Message:MouseMessages) SendMessageW(Runtime->Window,Message,0,MAKELPARAM(32,32));
+  Test->TestTrue(TEXT("Native disabled presses cannot recreate held state"),Runtime->NativePressed.IsEmpty());
+  Test->TestFalse(TEXT("Native disabled presses cannot update key snapshot"),Runtime->InputState.IsKeyDown(VK_LBUTTON,false,true));
+  SendMessageW(Runtime->Window,WM_CLOSE,0,0);
+  SendMessageW(Runtime->Window,WM_SYSCOMMAND,SC_CLOSE,0);
+  Test->TestFalse(TEXT("Native user close cannot interrupt exit animation"),Runtime->CloseRequested);
+  Test->TestFalse(TEXT("Disabled input cannot open config menu"),Pet->PetOpenConfigWidget());
+  Pet->PetSetInputEnabled(true);
+  Test->TestFalse(TEXT("Re-enable never resumes the old drag"),Pet->PetIsWindowDragging());
+  Runtime->PointerDown(EKeys::RightMouseButton);
+  Test->TestTrue(TEXT("Fresh right press begins orbit"),Runtime->OrbitDragging);
+  Runtime->MoveOrbit(FVector2D(10,5));
+  const FRotator HeldRotation=Pet->OrbitRotation;
+  Pet->PetSetInputEnabled(false);
+  Runtime->MoveOrbit(FVector2D(50,30));
+  Test->TestFalse(TEXT("Disable cancels orbit immediately"),Runtime->OrbitDragging);
+  Test->TestTrue(TEXT("Disabled movement leaves camera rotation alone"),Pet->OrbitRotation.Equals(HeldRotation));
+  Pet->PetSetInputEnabled(true);
+  Runtime->CapturedPixels.Init(FColor::White,64*64);
+  Test->TestTrue(TEXT("Wheel starts a zoom before disable"),Pet->PetZoomAtScreenPosition(1.f,FVector2D(-9968,-9968)));
+  const float HeldScale=Pet->PetGetDisplayScale();
+  Pet->PetSetInputEnabled(false);
+  Test->TestFalse(TEXT("Disable stops smooth zoom immediately"),Pet->PetIsZooming());
+  Test->TestEqual(TEXT("Zoom stops at the currently displayed scale"),Pet->PetGetZoomTargetScale(),HeldScale);
+  Test->TestFalse(TEXT("Wheel API respects total input switch"),Pet->PetZoomAtScreenPosition(1.f,FVector2D(-9968,-9968)));
+  Test->TestTrue(TEXT("Drag permission preserved"),Pet->PetGetDraggable());
+  Test->TestTrue(TEXT("Orbit permission preserved"),Pet->PetGetOrbitEnabled());
+  Test->TestTrue(TEXT("Wheel permission preserved"),Pet->PetGetWheelZoomEnabled());
+
+  // Real Slate widgets: cancel captured presses, MouseUp-only buttons, and disable from OnPressed.
+  int32 Clicks=0,Presses=0;
+  auto* TestTarget=NewObject<UTextureRenderTarget2D>();TestTarget->AddToRoot();
+  TestTarget->InitCustomFormat(64,64,PF_B8G8R8A8,true);TestTarget->UpdateResourceImmediate(true);
+  auto DrawButton=[this,TestTarget](TSharedRef<SButton> Button)
+  {
+   Runtime->VirtualWindow->SetContent(Button);
+   Runtime->UIOrigin=FVector2D(-10000.,-10000.);Runtime->UIHitSize=FIntPoint(64,64);
+   DesktopPetWidgetGeometry::DrawWindow(*Runtime->Renderer,TestTarget,Runtime->VirtualWindow.ToSharedRef(),
+       Runtime->UIOrigin,FVector2D(64,64),1.f,1.f/60);
+   FlushRenderingCommands();Runtime->Cursor=FVector2D(32,32);
+  };
+  const auto Button=SNew(SButton).OnPressed_Lambda([&Presses](){++Presses;})
+   .OnClicked_Lambda([&Clicks](){++Clicks;return FReply::Handled();});
+  DrawButton(Button);
+  Runtime->PointerDown();Runtime->PointerUp();
+  Test->TestEqual(TEXT("Disabled UI never receives a press"),Presses,0);
+  Pet->PetSetInputEnabled(true);Runtime->PointerDown();
+  Test->TestTrue(TEXT("UI button is held before disable"),Button->IsPressed());
+  Pet->PetSetInputEnabled(false);Pet->PetSetInputEnabled(false);
+  Test->TestFalse(TEXT("Disable resets button pressed appearance"),Button->IsPressed());
+  Test->TestFalse(TEXT("Disable releases this virtual user's capture"),
+      FSlateApplication::Get().GetUser(Runtime->VirtualUser->GetUserIndex())->HasAnyCapture());
+  Runtime->PointerUp();
+  SendMessageW(Runtime->Window,WM_LBUTTONUP,0,MAKELPARAM(32,32));
+  Test->TestEqual(TEXT("Cancelling a held button never clicks"),Clicks,0);
+  Pet->PetSetInputEnabled(true);Runtime->PointerUp();
+  Test->TestEqual(TEXT("Late release after re-enable cannot click"),Clicks,0);
+  Runtime->PointerDown();
+  Test->TestEqual(TEXT("Fresh UI press works after re-enable"),Presses,2);
+  Pet->PetSetInputEnabled(false);
+  const auto MouseUpButton=SNew(SButton).ClickMethod(EButtonClickMethod::MouseUp)
+   .OnClicked_Lambda([&Clicks](){++Clicks;return FReply::Handled();});
+  DrawButton(MouseUpButton);
+  Pet->PetSetInputEnabled(true);Runtime->PointerDown();Pet->PetSetInputEnabled(false);Runtime->PointerUp();
+  Test->TestEqual(TEXT("Cancellation never synthesizes MouseUp-only clicks"),Clicks,0);
+  const auto ReentrantButton=SNew(SButton).OnPressed_Lambda([this](){Pet->PetSetInputEnabled(false);})
+   .OnClicked_Lambda([&Clicks](){++Clicks;return FReply::Handled();});
+  DrawButton(ReentrantButton);
+  Pet->PetSetInputEnabled(true);Runtime->PointerDown();
+  Test->TestFalse(TEXT("OnPressed can disable input synchronously"),Pet->PetGetInputEnabled());
+  Test->TestFalse(TEXT("Late Slate capture after OnPressed is cancelled"),
+      FSlateApplication::Get().GetUser(Runtime->VirtualUser->GetUserIndex())->HasAnyCapture());
+  Test->TestFalse(TEXT("Reentrant disable clears button state"),ReentrantButton->IsPressed());
+  Test->TestTrue(TEXT("Reentrant disable leaves no native capture"),GetCapture()!=Runtime->Window);
+  Runtime->PointerUp();
+  Test->TestEqual(TEXT("Reentrant disable cannot click on release"),Clicks,0);
+  Runtime->VirtualWindow->SetContent(SNullWidget::NullWidget);TestTarget->RemoveFromRoot();
+
+  // Programmatic animation/following and independent permission settings still work.
+  Pet->PetSetOrbitRotation(FRotator(10,20,0));
+  Test->TestTrue(TEXT("Programmatic view animation remains available"),Pet->OrbitRotation.Equals(FRotator(10,20,0)));
+  const FVector BeforeFollow=Pet->Capture->GetComponentLocation(),Translation(30,40,50);
+  Focus->SetActorLocation(Focus->GetActorLocation()+Translation);
+  Pet->Tick(1.f/60);
+  Test->TestTrue(TEXT("Disabled input still follows focus actor"),Pet->Capture->GetComponentLocation().Equals(BeforeFollow+Translation,0.01));
+  Pet->PetSetDraggable(false);Pet->PetSetOrbitEnabled(false);Pet->PetSetWheelZoomEnabled(false);Pet->Tick(1.f/60);
+  Pet->PetSetInputEnabled(true);
+  Test->TestFalse(TEXT("Re-enable preserves disabled drag permission"),Pet->PetGetDraggable());
+  Test->TestFalse(TEXT("Re-enable preserves disabled orbit permission"),Pet->PetGetOrbitEnabled());
+  Test->TestFalse(TEXT("Re-enable preserves disabled wheel permission"),Pet->PetGetWheelZoomEnabled());
+  Pet->PetSetInputEnabled(false);
+  Test->TestTrue(TEXT("Programmatic hide still works"),Pet->PetHideToTray());
+  SendMessageW(Runtime->Window,WM_APP+0x470,0,MAKELPARAM(NIN_SELECT,1));
+  SendMessageW(Runtime->Window,WM_APP+0x470,0,MAKELPARAM(WM_LBUTTONDBLCLK,1));
+  SendMessageW(Runtime->Window,WM_APP+0x470,0,MAKELPARAM(NIN_KEYSELECT,1));
+  Test->TestFalse(TEXT("Disabled tray activation cannot restore"),Runtime->RestoreRequested);
+  Pet->PetSetInputEnabled(true);
+  SendMessageW(Runtime->Window,WM_APP+0x470,0,MAKELPARAM(NIN_SELECT,1));
+  Test->TestTrue(TEXT("Re-enabled tray activation restores normally"),Runtime->RestoreRequested);
+  Pet->PetSetInputEnabled(false);
+  Pet->PetStopDesktopWindow();
+  Test->TestFalse(TEXT("Stop preserves total input switch"),Pet->PetGetInputEnabled());
+  if(Test->TestTrue(TEXT("Restart a pet with input disabled"),Pet->PetStartDesktopWindow()))
+  {
+   Runtime=reinterpret_cast<FDesktopPetRuntime*>(GetWindowLongPtr(static_cast<HWND>(Pet->GetNativeWindowHandle()),GWLP_USERDATA));
+   Test->TestFalse(TEXT("Restart preserves total input switch"),Pet->PetGetInputEnabled());
+   // A fresh runtime has no fake pixels; the latent phase waits for real GPU readback.
+   Test->TestTrue(TEXT("New runtime starts without captured pixels"),Runtime->CapturedPixels.IsEmpty());
+  }
+ }
+
  void CheckSwitching(bool Expected)
  {
   const HWND Window=Runtime->Window;
@@ -250,6 +418,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetOrbitEnabledTest,"DesktopPet.Window.OrbitEn
 bool FPetOrbitEnabledTest::RunTest(const FString&)
 {
  ADD_LATENT_AUTOMATION_COMMAND(FPetRestoreCheck(this,false,true));
+ return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetInputEnabledTest,"DesktopPet.Window.InputEnabled",
+ EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FPetInputEnabledTest::RunTest(const FString&)
+{
+ ADD_LATENT_AUTOMATION_COMMAND(FPetRestoreCheck(this,false,false,true));
  return true;
 }
 #endif

@@ -5,7 +5,7 @@
 bool FDesktopPetRuntime::GetCursorFrame(FIntPoint Position, FDesktopPetCursorFrame& Frame, FIntPoint& Origin) const
 {
     POINT Point{};
-    if (!Config.bTransparentWindowEnabled || Shell.IsInTray() || !NativeCursor.GetCompositeFrame(Frame) ||
+    if (!IsInputEnabled() || !Config.bTransparentWindowEnabled || Shell.IsInTray() || !NativeCursor.GetCompositeFrame(Frame) ||
         !GetCursorPos(&Point))
     {
         return false;
@@ -128,7 +128,7 @@ bool FDesktopPetRuntime::Present(FIntPoint Size, FIntPoint Position)
 
 bool FDesktopPetRuntime::ZoomAtScreenPosition(float Delta, FVector2D Screen)
 {
-    if (!Config.bEnableWheelZoom || Dragging || OrbitDragging || UIPressed || !FMath::IsFinite(Delta) || Delta == 0.f ||
+    if (!IsInputEnabled() || !Config.bEnableWheelZoom || Dragging || OrbitDragging || UIPressed || !FMath::IsFinite(Delta) || Delta == 0.f ||
         !FMath::IsFinite(Screen.X) || !FMath::IsFinite(Screen.Y))
     {
         return false;
@@ -189,7 +189,7 @@ void FDesktopPetRuntime::UpdateZoom()
     {
         return;
     }
-    if (Owner->bConfigWidgetOpen)
+    if (!IsInputEnabled() || Owner->bConfigWidgetOpen)
     {
         FinishZoom();
         return;

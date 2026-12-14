@@ -68,7 +68,7 @@ bool FDesktopPetRuntime::Create(const FDesktopPetConfig& InConfig)
     PetCursorPostTickHandle = FSlateApplication::Get().OnPostTick().AddLambda(
         [this](float)
         {
-            if (IsActive() && Config.bTransparentWindowEnabled && !Shell.IsInTray())
+            if (IsActive() && IsInputEnabled() && Config.bTransparentWindowEnabled && !Shell.IsInTray())
             {
                 if (!NativeCursor.Apply(Window))
                 {

@@ -31,6 +31,18 @@ FIntPoint ADesktopPetActor::PetGetWindowPosition() const
     return FIntPoint(R.left, R.top);
 }
 
+void ADesktopPetActor::PetSetInputEnabled(bool Enabled)
+{
+    if (!IsInGameThread()) return;
+    bInputEnabled = Enabled;
+    // 清理回调允许停止窗口；持有当前运行时直到取消操作完成。
+    const auto Current = Runtime;
+    if (!Enabled && Current)
+    {
+        Current->CancelUserInput();
+    }
+}
+
 /** 手动拖拽接口可直接连接 Enhanced Input 的 Started / Completed。 */
 bool ADesktopPetActor::PetBeginWindowDrag()
 {
@@ -47,7 +59,7 @@ void ADesktopPetActor::PetEndWindowDrag()
 
 bool ADesktopPetActor::PetIsInputKeyDown(FKey Key) const
 {
-    if (!IsInGameThread())
+    if (!bInputEnabled || !IsInGameThread())
     {
         return false;
     }
@@ -79,7 +91,7 @@ void* ADesktopPetActor::GetNativeWindowHandle() const
 /** 显式请求一次原生焦点；不更改启动、托盘、置顶、穿透或项目输入策略。 */
 bool ADesktopPetActor::PetRequestFocus()
 {
-    if (!IsInGameThread())
+    if (!bInputEnabled || !IsInGameThread())
     {
         return false;
     }

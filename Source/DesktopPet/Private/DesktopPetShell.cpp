@@ -159,7 +159,7 @@ bool FDesktopPetShell::RestoreFromTray(bool bShowWindow)
     DeleteTrayIcon();
     return true;
 }
-FDesktopPetShell::EAction FDesktopPetShell::HandleMessage(UINT Message, WPARAM WParam, LPARAM LParam)
+FDesktopPetShell::EAction FDesktopPetShell::HandleMessage(UINT Message, WPARAM WParam, LPARAM LParam, bool bInputEnabled)
 {
     if (Message == TaskbarCreated)
     {
@@ -175,7 +175,7 @@ FDesktopPetShell::EAction FDesktopPetShell::HandleMessage(UINT Message, WPARAM W
     {
         ApplyTaskbar();
     }
-    if (Message != CallbackMessage || !bInTray || HIWORD(LParam) != 1)
+    if (!bInputEnabled || Message != CallbackMessage || !bInTray || HIWORD(LParam) != 1)
     {
         return EAction::None;
     }

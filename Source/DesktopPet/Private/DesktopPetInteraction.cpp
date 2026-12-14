@@ -302,6 +302,13 @@ AActor* ADesktopPetActor::TraceInteractionActor(FVector2D UV, bool bWindowContro
 /** 先清理状态再通知项目，允许蓝图在回调中销毁对象或关闭桌宠。 */
 void ADesktopPetActor::UpdateHoveredActor(AActor* NewActor)
 {
+    if (!bInputEnabled)
+    {
+        if (AActor* Previous = HoveredInteractionActor.Get())
+            Previous->OnDestroyed.RemoveDynamic(this, &ADesktopPetActor::HandleHoveredActorDestroyed);
+        HoveredInteractionActor.Reset();
+        return;
+    }
     AActor* Previous = HoveredInteractionActor.Get();
     if (Previous == NewActor)
     {
@@ -312,17 +319,19 @@ void ADesktopPetActor::UpdateHoveredActor(AActor* NewActor)
     {
         Previous->OnDestroyed.RemoveDynamic(this, &ADesktopPetActor::HandleHoveredActorDestroyed);
         PetActorMouseLeave.Broadcast(Previous);
+        if (!bInputEnabled) return;
         PetEventActorMouseLeave(Previous);
     }
-    if (!HoveredInteractionActor.IsValid() && !bStopping && !bConfigWidgetOpen && IsValid(NewActor) &&
+    if (bInputEnabled && !HoveredInteractionActor.IsValid() && !bStopping && !bConfigWidgetOpen && IsValid(NewActor) &&
         PetGetInteractionActors().Contains(NewActor))
     {
         HoveredInteractionActor = NewActor;
         NewActor->OnDestroyed.AddUniqueDynamic(this, &ADesktopPetActor::HandleHoveredActorDestroyed);
         PetActorMouseEnter.Broadcast(NewActor);
+        if (!bInputEnabled) return;
         PetEventActorMouseEnter(NewActor);
     }
-    if ((Previous != nullptr) != HoveredInteractionActor.IsValid())
+    if (bInputEnabled && ((Previous != nullptr) != HoveredInteractionActor.IsValid()))
     {
         PetHoverChanged.Broadcast(HoveredInteractionActor.IsValid());
     }
@@ -330,7 +339,9 @@ void ADesktopPetActor::UpdateHoveredActor(AActor* NewActor)
 void ADesktopPetActor::HandleHoveredActorDestroyed(AActor* Actor)
 {
     HoveredInteractionActor.Reset();
+    if (!bInputEnabled) return;
     PetActorMouseLeave.Broadcast(Actor);
+    if (!bInputEnabled) return;
     PetEventActorMouseLeave(Actor);
-    PetHoverChanged.Broadcast(false);
+    if (bInputEnabled) PetHoverChanged.Broadcast(false);
 }

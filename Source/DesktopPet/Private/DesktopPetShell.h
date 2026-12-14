@@ -23,7 +23,7 @@ public:
     /** 恢复原 HWND 并移除托盘图标；保持其原有大小、位置与像素。 */
     bool RestoreFromTray(bool bShowWindow);
     /** 处理双击、键盘激活与 Explorer 重启；菜单动作交给宿主执行。 */
-    EAction HandleMessage(UINT Message, WPARAM WParam, LPARAM LParam);
+    EAction HandleMessage(UINT Message, WPARAM WParam, LPARAM LParam, bool bInputEnabled = true);
     bool IsInTray() const
     {
         return bInTray;

@@ -118,6 +118,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DesktopPet|UI")
     TSubclassOf<UUserWidget> ConfigWidgetClass;
 
+    /** 本实例的输入总开关，默认开启；运行时通过 PetSetInputEnabled 修改。 */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "DesktopPet|Input")
+    bool bInputEnabled = true;
+
     /** 是否允许鼠标右键环绕；默认开启以兼容旧蓝图。运行时通过 PetSetOrbitEnabled 修改。 */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "DesktopPet|Orbit")
     bool bOrbitEnabled = true;
@@ -525,6 +529,22 @@ public:
 
     /* 指针、拖拽与缩放输入 */
 
+    /**
+     * 统一启停本 Pet 的鼠标/按键查询、人物交互、UMG 输入、拖拽、旋转、滚轮与托盘用户操作。
+     * 关闭时取消现有手势与 Slate 捕获，不补发点击；控件可能收到结束捕获/离开的清理通知。
+     * 不停止渲染、角色或 UMG 动画，不修改各项独立开关；重新开启需重新按下鼠标。
+     * 可在退出动画前关闭，动画结束后仍可调用 PetRequestClose / PetStopDesktopWindow。
+     * 仅作用于本实例；项目自行绑定的 PlayerController / Enhanced Input 需用 PetGetInputEnabled 判断。
+     */
+    UFUNCTION(BlueprintCallable, Category = "DesktopPet|Input",
+              meta = (DisplayName = "Pet Set Input Enabled", Keywords = "Disable Block Lock Exit 禁用 输入 退出"))
+    void PetSetInputEnabled(bool Enabled);
+
+    /** 查询输入总开关；不改变拖拽、旋转、缩放各自的许可。 */
+    UFUNCTION(BlueprintPure, Category = "DesktopPet Utility|Input",
+              meta = (DisplayName = "Pet Get Input Enabled"))
+    bool PetGetInputEnabled() const { return bInputEnabled; }
+
     /** 可接 IA_Drag 的 Started，或由项目 UMG 按下事件调用。 */
     UFUNCTION(BlueprintCallable, Category = "DesktopPet|Input")
     bool PetBeginWindowDrag();
@@ -570,7 +590,7 @@ public:
     /**
      * 查询本桌宠指定按键是否按住，不依赖 PlayerController 或提前绑定事件。
      * 鼠标支持左/右/中/两个侧键，需先在本桌宠窗口按下；键盘只在 PetHasFocus 为 true 时查询。
-     * 松开、交互取消、停止或隐藏后鼠标状态失效；不支持手柄、轴键、滚轮和 AnyKey。
+     * 输入总开关关闭时始终返回 false。松开、交互取消、停止或隐藏后鼠标状态失效；不支持手柄、轴键、滚轮和 AnyKey。
      * 不主动获取焦点，不转发输入到项目或其他窗口。仅在游戏线程调用。
      */
     UFUNCTION(BlueprintPure, Category = "DesktopPet Utility|Input",

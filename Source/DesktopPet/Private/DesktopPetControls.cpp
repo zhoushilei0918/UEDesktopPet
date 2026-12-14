@@ -38,7 +38,7 @@ void ADesktopPetActor::PetSetConfigWidgetClass(TSubclassOf<UUserWidget> Class)
 
 bool ADesktopPetActor::PetOpenConfigWidget()
 {
-    if (!Runtime || bStopping || Runtime->Shell.IsInTray() || !ConfigWidgetClass)
+    if (!bInputEnabled || !Runtime || bStopping || Runtime->Shell.IsInTray() || !ConfigWidgetClass)
     {
         return false;
     }
@@ -56,7 +56,7 @@ bool ADesktopPetActor::PetOpenConfigWidget()
     }
     Runtime->ReleaseHeldInput();
     UpdateHoveredActor(nullptr);
-    if (!Runtime || bStopping)
+    if (!bInputEnabled || !Runtime || bStopping)
     {
         return false;
     }

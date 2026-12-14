@@ -140,6 +140,12 @@ public:
     /** 绘制目标尺寸改变时等待旧 GPU 请求结束，避免新旧尺寸混用；HWND 与 Widget 都保持不变。 */
     void ApplyConfig(const FDesktopPetConfig& NewConfig);
     /* 原生消息、人物拾取与指针事件 */
+    /** 输入许可与生命周期分开；渲染和主动退出不受此开关影响。 */
+    bool IsInputEnabled() const;
+    /** 取消捕获而非模拟松开点击；只清理本实例的虚拟 Slate 用户。 */
+    void CancelUserInput();
+    /** 菜单动画进度独立于输入开关。 */
+    void UpdateInteractionProgress(float Delta);
     /** 通用指针数据保留给项目自己的输入系统，插件不再注入 Enhanced Input。 */
     void EmitPointer(EDesktopPetPointerEvent Type, FKey Key = FKey(), float Wheel = 0);
     /** 手动拖拽 API 不要求鼠标位于人物上，可用于项目自定义拖拽把手或增强输入。 */
@@ -236,6 +242,7 @@ private:
     bool CloseRequested = false, Dragging = false, OrbitDragging = false, UIPressed = false, Hovered = false,
          MenuOpen = false;
     bool WasInputTransparent = false;
+    bool CancellingInput = false;
     POINT DragOffset{};
     FVector2D Cursor = FVector2D::ZeroVector, LastCursor = FVector2D::ZeroVector;
     double LastCapture = 0, NextCaptureTime = 0, LastHover = 0;
